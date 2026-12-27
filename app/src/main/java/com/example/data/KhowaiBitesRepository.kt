@@ -120,7 +120,8 @@ class KhowaiBitesRepository(
         phone: String? = null,
         activeRole: AppRole? = null,
         riderOnline: Boolean? = null,
-        managedRestaurantId: String? = null
+        managedRestaurantId: String? = null,
+        riderUpiId: String? = null
     ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$USERS_COL/${auth.currentUser?.uid ?: "unauth"}") {
         val uid = requireUserId()
         val updates = mutableMapOf<String, Any>(
@@ -134,6 +135,7 @@ class KhowaiBitesRepository(
         }
         if (riderOnline != null) updates["riderOnline"] = riderOnline
         if (managedRestaurantId != null) updates["managedRestaurantId"] = managedRestaurantId.take(80)
+        if (riderUpiId != null) updates["riderUpiId"] = riderUpiId.trim().take(80)
 
         db.collection(USERS_COL).document(uid).update(updates).await()
     }
@@ -636,11 +638,93 @@ class KhowaiBitesRepository(
         db.collection(ONLINE_RIDERS_COL).document(uid).set(payload).await()
     }
 
+    // --- Rider Wallet & Admin 2% Commission Payouts ---
+
+    fun observeRiderPayouts(riderId: String): Flow<List<RiderPayoutDoc>> =
+        db.collection(RIDER_PAYOUTS_COL)
+            .whereEqualTo("riderId", riderId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RiderPayoutDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, RIDER_PAYOUTS_COL, riderId)
+            }
+
+    fun observeAllRiderPayoutsForAdmin(adminUid: String): Flow<List<RiderPayoutDoc>> =
+        db.collection(RIDER_PAYOUTS_COL)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RiderPayoutDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, RIDER_PAYOUTS_COL, adminUid)
+            }
+
+    suspend fun requestRiderUpiPayout(
+        riderName: String,
+        upiId: String,
+        grossAmountPaise: Long,
+        deliveredOrdersCount: Int
+    ): Result<String> {
+        val payoutId = "pay_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "$RIDER_PAYOUTS_COL/$payoutId"
+        return try {
+            val uid = requireUserId()
+            val cleanUpi = upiId.trim()
+            require(isValidUpiId(cleanUpi)) { "Enter a valid UPI ID (example: name@okaxis)." }
+            require(grossAmountPaise >= 100L) { "Minimum withdrawal amount is ₹1." }
+
+            val commissionPaise = calculateAdminCommissionPaise(grossAmountPaise)
+            val netAmountPaise = grossAmountPaise - commissionPaise
+            val payload = mapOf<String, Any>(
+                "riderId" to uid,
+                "riderName" to riderName.trim().ifBlank { "Delivery Partner" }.take(80),
+                "upiId" to cleanUpi.take(80),
+                "grossAmountPaise" to grossAmountPaise,
+                "commissionPaise" to commissionPaise,
+                "netAmountPaise" to netAmountPaise,
+                "deliveredOrdersCount" to deliveredOrdersCount.coerceAtLeast(0).toLong(),
+                "status" to PayoutStatus.PENDING.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection(RIDER_PAYOUTS_COL).document(payoutId).set(payload).await()
+            Result.success(payoutId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminUpdateRiderPayout(
+        payout: RiderPayoutDoc,
+        nextStatus: PayoutStatus,
+        utrRef: String? = null
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$RIDER_PAYOUTS_COL/${payout.id}") {
+        requireUserId()
+        require(payout.id.isNotBlank()) { "Payout ID missing." }
+        val updates = mutableMapOf<String, Any>(
+            "status" to nextStatus.name,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val cleanUtr = utrRef?.trim()?.take(80)
+        if (!cleanUtr.isNullOrBlank()) {
+            updates["utrRef"] = cleanUtr
+        }
+        db.collection(RIDER_PAYOUTS_COL).document(payout.id).update(updates).await()
+    }
+
     companion object {
         const val USERS_COL = "users"
         const val ORDERS_COL = "orders"
         const val RESTAURANT_STATUS_COL = "restaurant_status"
         const val ONLINE_RIDERS_COL = "online_riders"
+        const val RIDER_PAYOUTS_COL = "rider_payouts"
         const val OWNER_ADMIN_EMAIL = "Tuhinkantik@gmail.com"
     }
 }

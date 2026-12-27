@@ -64,10 +64,13 @@ import com.example.data.KhowaiBitesRepository
 import com.example.data.OrderStatus
 import com.example.data.PaymentMethod
 import com.example.data.PaymentStatus
+import com.example.data.PayoutStatus
 import com.example.data.Restaurant
 import com.example.data.RestaurantStatusDoc
+import com.example.data.RiderPayoutDoc
 import com.example.data.ServiceZone
 import com.example.data.UserProfile
+import com.example.ui.components.AdminCommissionWalletCard
 import com.example.ui.components.DistrictOverviewMapCanvas
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.OrderStatusPill
@@ -82,11 +85,13 @@ fun AdminOwnerScreen(
     currentEmail: String?,
     allOrders: List<FoodOrder>,
     allUsers: List<UserProfile>,
+    allPayouts: List<RiderPayoutDoc>,
     restaurantStatuses: Map<String, RestaurantStatusDoc>,
     busyOrderId: String?,
     onAdminOverrideOrder: (FoodOrder, OrderStatus, String?) -> Unit,
     onAdminAllotOrder: (FoodOrder, String?, String?, String?) -> Unit,
     onAdminAssignRestaurantOwner: (Restaurant, String, String) -> Unit,
+    onSettlePayout: (RiderPayoutDoc, PayoutStatus, String?) -> Unit,
     onToggleRestaurantOpen: (Restaurant, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -204,6 +209,16 @@ fun AdminOwnerScreen(
                     AdminKpiTile("Users / Refunded", "${allUsers.size} • ₹$refundedTotal", SaffronAmber, Modifier.weight(1f))
                 }
             }
+        }
+
+        // Admin 2% Commission Wallet & Rider UPI Payout Approvals
+        item {
+            AdminCommissionWalletCard(
+                allOrders = allOrders,
+                allPayouts = allPayouts,
+                busyOrderId = busyOrderId,
+                onSettlePayout = onSettlePayout
+            )
         }
 
         // Live District Overview Map

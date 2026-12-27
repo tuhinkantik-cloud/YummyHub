@@ -54,10 +54,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.FoodOrder
 import com.example.data.OrderStatus
+import com.example.data.RiderPayoutDoc
 import com.example.data.ServiceZone
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.LiveOrderMapCanvas
 import com.example.ui.components.OrderStatusPill
+import com.example.ui.components.RiderWalletCard
 import com.example.ui.theme.CardamomContainer
 import com.example.ui.theme.CardamomGreen
 import com.example.ui.theme.SaffronAmber
@@ -73,11 +75,15 @@ fun RiderDeliveryScreen(
     riderOnline: Boolean,
     availableOrders: List<FoodOrder>,
     assignedOrders: List<FoodOrder>,
+    payouts: List<RiderPayoutDoc>,
+    savedUpiId: String?,
     simulatingOrderId: String?,
     busyOrderId: String?,
     onToggleOnline: (Boolean) -> Unit,
     onClaimOrder: (FoodOrder, Double?, Double?) -> Unit,
     onStartAllottedDelivery: (FoodOrder, Double?, Double?) -> Unit,
+    onSaveUpi: (String) -> Unit,
+    onRequestWithdrawal: (String, Long, Int) -> Unit,
     onPushGpsPoint: (String, Double, Double, Double) -> Unit,
     onStartSimRoute: (FoodOrder) -> Unit,
     onStopSimRoute: () -> Unit,
@@ -207,6 +213,18 @@ fun RiderDeliveryScreen(
                     )
                 }
             }
+        }
+
+        // Rider Wallet Card (Delivered orders count, 2% auto commission, UPI transfer)
+        item {
+            RiderWalletCard(
+                deliveredOrders = completedDeliveries,
+                payouts = payouts,
+                savedUpiId = savedUpiId,
+                isBusy = busyOrderId == "rider_payout",
+                onSaveUpi = onSaveUpi,
+                onRequestWithdrawal = onRequestWithdrawal
+            )
         }
 
         // Permission Chips Row (Notifications + Live GPS)

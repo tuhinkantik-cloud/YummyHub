@@ -105,6 +105,7 @@ data class UserProfile(
     val activeRole: String = AppRole.CUSTOMER.name,
     val riderOnline: Boolean = false,
     val managedRestaurantId: String? = null,
+    val riderUpiId: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -203,4 +204,52 @@ sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
     data class Error(val message: String) : UiState<Nothing>
+}
+
+enum class PayoutStatus(val label: String) {
+    PENDING("Pending Settlement"),
+    PAID("Paid to Bank UPI"),
+    REJECTED("Rejected / Refunded");
+
+    companion object {
+        fun fromRaw(raw: String?): PayoutStatus =
+            entries.firstOrNull { it.name == raw } ?: PENDING
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RiderPayoutDoc(
+    @DocumentId val id: String = "",
+    val riderId: String = "",
+    val riderName: String = "",
+    val upiId: String = "",
+    val grossAmountPaise: Long = 0L,
+    val commissionPaise: Long = 0L,
+    val netAmountPaise: Long = 0L,
+    val deliveredOrdersCount: Long = 0L,
+    val status: String = PayoutStatus.PENDING.name,
+    val utrRef: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val statusEnum: PayoutStatus get() = PayoutStatus.fromRaw(status)
+}
+
+fun riderGrossOrderPayoutPaise(deliveryFeeInr: Long): Long =
+    (deliveryFeeInr.coerceAtLeast(25L) + 15L) * 100L
+
+fun calculateAdminCommissionPaise(grossPaise: Long): Long =
+    (grossPaise.coerceAtLeast(0L) * 2L) / 100L
+
+fun formatPaiseInr(paise: Long): String {
+    val safe = paise.coerceAtLeast(0L)
+    val rupees = safe / 100L
+    val rem = safe % 100L
+    return if (rem == 0L) "₹$rupees" else "₹$rupees.${rem.toString().padStart(2, '0')}"
+}
+
+fun isValidUpiId(raw: String): Boolean {
+    val trimmed = raw.trim()
+    return trimmed.length in 5..80 && Regex("^[a-zA-Z0-9._\\-]{2,64}@[a-zA-Z0-9]{2,32}$").matches(trimmed)
 }

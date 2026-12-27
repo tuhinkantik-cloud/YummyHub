@@ -241,6 +241,8 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
     val riderAssignedState by viewModel.riderAssignedOrdersState.collectAsStateWithLifecycle()
     val adminOrdersState by viewModel.adminAllOrdersState.collectAsStateWithLifecycle()
     val adminUsersState by viewModel.adminUsersState.collectAsStateWithLifecycle()
+    val adminPayoutsState by viewModel.adminPayoutsState.collectAsStateWithLifecycle()
+    val riderPayoutsState by viewModel.riderPayoutsState.collectAsStateWithLifecycle()
     val restaurantStatusesState by viewModel.restaurantStatusesState.collectAsStateWithLifecycle()
 
     val visibleTabs = remember(activeRole) {
@@ -269,8 +271,10 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
     val restaurantOrders = (restaurantOrdersState as? UiState.Success)?.data.orEmpty()
     val riderAvailable = (riderAvailableState as? UiState.Success)?.data.orEmpty()
     val riderAssigned = (riderAssignedState as? UiState.Success)?.data.orEmpty()
+    val riderPayouts = (riderPayoutsState as? UiState.Success)?.data.orEmpty()
     val adminOrders = (adminOrdersState as? UiState.Success)?.data.orEmpty()
     val adminUsers = (adminUsersState as? UiState.Success)?.data.orEmpty()
+    val adminPayouts = (adminPayoutsState as? UiState.Success)?.data.orEmpty()
     val restaurantStatusMap = ((restaurantStatusesState as? UiState.Success)?.data.orEmpty())
         .associateBy { it.restaurantId }
 
@@ -544,11 +548,15 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             riderOnline = riderOnline,
                             availableOrders = riderAvailable,
                             assignedOrders = riderAssigned,
+                            payouts = riderPayouts,
+                            savedUpiId = profile?.riderUpiId,
                             simulatingOrderId = simulatingOrderId,
                             busyOrderId = busyOrderId,
                             onToggleOnline = viewModel::setRiderOnline,
                             onClaimOrder = viewModel::claimDelivery,
                             onStartAllottedDelivery = viewModel::startAllottedDelivery,
+                            onSaveUpi = viewModel::saveRiderUpi,
+                            onRequestWithdrawal = viewModel::requestRiderWithdrawal,
                             onPushGpsPoint = viewModel::pushRiderGpsPoint,
                             onStartSimRoute = viewModel::startSimulatedRoute,
                             onStopSimRoute = viewModel::stopSimulatedRoute,
@@ -559,11 +567,13 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             currentEmail = viewModel.userEmail,
                             allOrders = adminOrders,
                             allUsers = adminUsers,
+                            allPayouts = adminPayouts,
                             restaurantStatuses = restaurantStatusMap,
                             busyOrderId = busyOrderId,
                             onAdminOverrideOrder = viewModel::adminOverrideOrder,
                             onAdminAllotOrder = viewModel::adminAllotOrder,
                             onAdminAssignRestaurantOwner = viewModel::adminAssignRestaurantOwner,
+                            onSettlePayout = viewModel::adminSettlePayout,
                             onToggleRestaurantOpen = viewModel::toggleRestaurantOpen
                         )
                     }

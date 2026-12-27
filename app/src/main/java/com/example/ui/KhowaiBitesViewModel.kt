@@ -11,11 +11,15 @@ import com.example.data.KhowaiBitesRepository
 import com.example.data.MenuItem
 import com.example.data.OrderStatus
 import com.example.data.PaymentMethod
+import com.example.data.PayoutStatus
 import com.example.data.Restaurant
 import com.example.data.RestaurantStatusDoc
+import com.example.data.RiderPayoutDoc
 import com.example.data.ServiceZone
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.data.formatPaiseInr
+import com.example.data.isValidUpiId
 import com.example.data.unwrapFirestoreError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -251,6 +255,29 @@ class KhowaiBitesViewModel(
                 emit(UiState.Error(root.message ?: "Failed to load restaurant status"))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val riderPayoutsState: StateFlow<UiState<List<RiderPayoutDoc>>> =
+        repository.observeRiderPayouts(currentUserId)
+            .map<List<RiderPayoutDoc>, UiState<List<RiderPayoutDoc>>> { UiState.Success(it) }
+            .catch { error ->
+                val root = unwrapFirestoreError(error) ?: throw error
+                Log.w(TAG, "Rider payouts stream error", root)
+                emit(UiState.Error(root.message ?: "Failed to load payout history"))
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val adminPayoutsState: StateFlow<UiState<List<RiderPayoutDoc>>> =
+        (if (isOwnerAdmin) {
+            repository.observeAllRiderPayoutsForAdmin(currentUserId)
+                .map<List<RiderPayoutDoc>, UiState<List<RiderPayoutDoc>>> { UiState.Success(it) }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error) ?: throw error
+                    Log.w(TAG, "Admin payouts stream error", root)
+                    emit(UiState.Error(root.message ?: "Unable to load rider payouts"))
+                }
+        } else {
+            flowOf(UiState.Success(emptyList()))
+        }).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     init {
         viewModelScope.launch {
@@ -699,6 +726,72 @@ class KhowaiBitesViewModel(
                 _events.tryEmit(AppEvent.Toast("${restaurant.name} assigned to $ownerName"))
             }.onFailure { err ->
                 _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Assignment failed", true))
+            }
+        }
+    }
+
+    fun saveRiderUpi(upiId: String) {
+        val clean = upiId.trim()
+        if (!isValidUpiId(clean)) {
+            _events.tryEmit(AppEvent.Toast("Enter a valid UPI ID (e.g. name@okaxis)", true))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.updateUserPreferences(riderUpiId = clean)
+            result.onSuccess {
+                _events.tryEmit(AppEvent.Toast("UPI ID saved for bank transfers"))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Could not save UPI ID", true))
+            }
+        }
+    }
+
+    fun requestRiderWithdrawal(upiId: String, grossAmountPaise: Long, deliveredCount: Int) {
+        val clean = upiId.trim()
+        if (!isValidUpiId(clean)) {
+            _events.tryEmit(AppEvent.Toast("Please add a valid UPI ID first", true))
+            return
+        }
+        if (grossAmountPaise < 100L) {
+            _events.tryEmit(AppEvent.Toast("Minimum withdrawal is ₹1", true))
+            return
+        }
+        viewModelScope.launch {
+            _busyOrderId.value = "rider_payout"
+            repository.updateUserPreferences(riderUpiId = clean)
+            val result = repository.requestRiderUpiPayout(
+                riderName = userDisplayName.ifBlank { "Delivery Partner" },
+                upiId = clean,
+                grossAmountPaise = grossAmountPaise,
+                deliveredOrdersCount = deliveredCount
+            )
+            _busyOrderId.value = null
+            result.onSuccess {
+                val comm = (grossAmountPaise * 2L) / 100L
+                val net = grossAmountPaise - comm
+                _events.tryEmit(
+                    AppEvent.Toast("Transfer request sent: ${formatPaiseInr(net)} net to $clean (2% ${formatPaiseInr(comm)} → Admin wallet)")
+                )
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Transfer request failed", true))
+            }
+        }
+    }
+
+    fun adminSettlePayout(payout: RiderPayoutDoc, nextStatus: PayoutStatus, utrRef: String? = null) {
+        viewModelScope.launch {
+            _busyOrderId.value = payout.id
+            val result = repository.adminUpdateRiderPayout(payout, nextStatus, utrRef)
+            _busyOrderId.value = null
+            result.onSuccess {
+                val msg = if (nextStatus == PayoutStatus.PAID) {
+                    "Marked Paid: ${formatPaiseInr(payout.netAmountPaise)} to ${payout.upiId}"
+                } else {
+                    "Payout rejected — balance restored to rider wallet"
+                }
+                _events.tryEmit(AppEvent.Toast(msg))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Payout update failed", true))
             }
         }
     }

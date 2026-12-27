@@ -573,5 +573,86 @@ test("Auto-allotment on order create routes to online rider and blocks offline/u
   );
 });
 
+test("Rider Wallet payouts enforce 2% admin commission, owner isolation, and admin-only settlement", async () => {
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const strangerDb = testEnv.authenticatedContext(STRANGER_UID).firestore();
+  const verifiedAdminDb = testEnv
+    .authenticatedContext("admin_uid", {
+      email: "Tuhinkantik@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Tampered commission (0% instead of 2%) must fail
+  await assertFails(
+    riderDb.collection("rider_payouts").doc("pay_bad_comm").set({
+      riderId: RIDER_UID,
+      riderName: "Bikash Debbarma",
+      upiId: "bikash@okaxis",
+      grossAmountPaise: 10000,
+      commissionPaise: 0,
+      netAmountPaise: 10000,
+      deliveredOrdersCount: 3,
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Rider cannot self-mark payout PAID
+  await assertFails(
+    riderDb.collection("rider_payouts").doc("pay_self_paid").set({
+      riderId: RIDER_UID,
+      riderName: "Bikash Debbarma",
+      upiId: "bikash@okaxis",
+      grossAmountPaise: 10000,
+      commissionPaise: 200,
+      netAmountPaise: 9800,
+      deliveredOrdersCount: 3,
+      status: "PAID",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid payout request with exact 2% commission (₹100 gross -> ₹2 admin commission -> ₹98 net)
+  await assertSucceeds(
+    riderDb.collection("rider_payouts").doc("pay_ok_1").set({
+      riderId: RIDER_UID,
+      riderName: "Bikash Debbarma",
+      upiId: "bikash@okaxis",
+      grossAmountPaise: 10000,
+      commissionPaise: 200,
+      netAmountPaise: 9800,
+      deliveredOrdersCount: 3,
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Stranger cannot read or settle rider's payout
+  await assertFails(strangerDb.collection("rider_payouts").doc("pay_ok_1").get());
+  await assertFails(
+    strangerDb.collection("rider_payouts").doc("pay_ok_1").update({
+      status: "PAID",
+      utrRef: "FAKE",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Admin can list all payouts and mark PAID with UTR reference
+  await assertSucceeds(verifiedAdminDb.collection("rider_payouts").get());
+  await assertSucceeds(
+    verifiedAdminDb.collection("rider_payouts").doc("pay_ok_1").update({
+      status: "PAID",
+      utrRef: "UTR4299100284",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
+
 
 
