@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeliveryDining
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -71,6 +72,7 @@ import com.example.data.UiState
 import com.example.ui.AppEvent
 import com.example.ui.AuthScreen
 import com.example.ui.KhowaiBitesViewModel
+import com.example.ui.components.AiAssistantBottomSheet
 import com.example.ui.components.FoodAsyncImage
 import com.example.ui.components.ZonePickerBottomSheet
 import com.example.ui.components.ZoneSelectorPill
@@ -83,6 +85,7 @@ import com.example.ui.screens.RestaurantPartnerScreen
 import com.example.ui.screens.RiderDeliveryScreen
 import com.example.ui.theme.KhowaiBitesTheme
 import com.example.util.DeliveryNotificationHelper
+import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -92,6 +95,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Configure App Check with launch intent before Compose UI, ViewModels, or Firebase operations.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         DeliveryNotificationHelper.ensureChannels(this)
         setContent {
@@ -228,6 +233,7 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
 
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
     var showZonePicker by remember { mutableStateOf(false) }
+    var showAiAssistant by remember { mutableStateOf(false) }
     var openedRestaurant by remember { mutableStateOf<Restaurant?>(null) }
     var showCheckout by remember { mutableStateOf(false) }
 
@@ -371,18 +377,30 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                                 onClick = { showZonePicker = true }
                             )
                         }
-                        IconButton(
-                            onClick = {
-                                viewModel.stopSimulatedRoute()
-                                signOutUser(credentialManager, scope)
-                            },
-                            modifier = Modifier.testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                contentDescription = "Sign out",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { showAiAssistant = true },
+                                modifier = Modifier.testTag("top_bar_ai_assistant_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "Open AI Assistant",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    viewModel.stopSimulatedRoute()
+                                    signOutUser(credentialManager, scope)
+                                },
+                                modifier = Modifier.testTag("sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = "Sign out",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -504,5 +522,9 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
             onSelect = viewModel::selectZone,
             onDismiss = { showZonePicker = false }
         )
+    }
+
+    if (showAiAssistant) {
+        AiAssistantBottomSheet(onDismiss = { showAiAssistant = false })
     }
 }

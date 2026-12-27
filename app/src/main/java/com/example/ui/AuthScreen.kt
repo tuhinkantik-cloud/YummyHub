@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeliveryDining
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Payments
@@ -75,6 +77,8 @@ import com.example.auth.normalizeIndianPhoneNumber
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.startPhoneNumberVerification
 import com.example.auth.verifyPhoneOtpCode
+import com.example.ui.components.AiAssistantBottomSheet
+import com.example.ui.components.LoginHelpBottomSheet
 import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.delay
 
@@ -97,6 +101,8 @@ fun AuthScreen(
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var otpInput by remember { mutableStateOf("") }
     var resendSecondsLeft by remember { mutableIntStateOf(0) }
+    var showHelpSheet by remember { mutableStateOf(false) }
+    var showAiSheet by remember { mutableStateOf(false) }
 
     val anyLoading = isGoogleLoading || isPhoneLoading
     val isOtpStep = verificationId != null
@@ -240,6 +246,37 @@ fun AuthScreen(
                         Text(
                             text = "Khowai • Kalyanpur • Teliamura",
                             style = MaterialTheme.typography.labelMedium,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                // Help & Support Pill Button at top-right (min 48.dp touch target)
+                Surface(
+                    onClick = { showHelpSheet = true },
+                    color = Color.Black.copy(alpha = 0.62f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .height(48.dp)
+                        .testTag("auth_help_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "Help and support for login problems",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Help",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = Color.White
                         )
                     }
@@ -605,6 +642,57 @@ fun AuthScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { showAiSheet = true },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("auth_ai_assistant_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Open AI Assistant",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "AI Assistant",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showHelpSheet = true },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("auth_help_footer_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                            contentDescription = "Need help signing in",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Need Help",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = "Owner Admin panel requires verified Google email sign-in.",
                     style = MaterialTheme.typography.bodySmall,
@@ -613,6 +701,17 @@ fun AuthScreen(
                 )
                 Spacer(Modifier.height(24.dp))
             }
+        }
+
+        if (showHelpSheet) {
+            LoginHelpBottomSheet(
+                onDismiss = { showHelpSheet = false },
+                onOpenAiAssistant = { showAiSheet = true }
+            )
+        }
+
+        if (showAiSheet) {
+            AiAssistantBottomSheet(onDismiss = { showAiSheet = false })
         }
     }
 }
