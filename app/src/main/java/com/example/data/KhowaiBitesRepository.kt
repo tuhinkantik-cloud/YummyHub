@@ -29,7 +29,7 @@ class KhowaiBitesRepository(
 
     private fun requireUserId(): String =
         auth.currentUser?.uid
-            ?: throw IllegalStateException("Please sign in with Google to continue.")
+            ?: throw IllegalStateException("Please sign in to continue.")
 
     fun isVerifiedOwnerAdmin(): Boolean {
         val user = auth.currentUser ?: return false
@@ -55,6 +55,7 @@ class KhowaiBitesRepository(
     suspend fun ensureUserProfile(
         displayName: String,
         email: String?,
+        phone: String? = null,
         defaultZone: ServiceZone = ServiceZone.KHOWAI
     ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "$USERS_COL/${auth.currentUser?.uid ?: "unauth"}") {
         val uid = requireUserId()
@@ -65,7 +66,8 @@ class KhowaiBitesRepository(
             val payload = mutableMapOf<String, Any?>(
                 "userId" to uid,
                 "displayName" to safeName,
-                "email" to email?.take(120),
+                "email" to email?.takeIf { it.isNotBlank() }?.take(120),
+                "phone" to phone?.takeIf { it.isNotBlank() }?.take(20),
                 "selectedZone" to defaultZone.label,
                 "deliveryAddress" to defaultZone.defaultLandmark,
                 "activeRole" to AppRole.CUSTOMER.name,

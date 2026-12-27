@@ -46,7 +46,8 @@ class KhowaiBitesViewModel(
     private val repository: KhowaiBitesRepository,
     val currentUserId: String,
     val userDisplayName: String,
-    val userEmail: String?
+    val userEmail: String?,
+    val userPhone: String? = null
 ) : ViewModel() {
 
     val isOwnerAdmin: Boolean = repository.isVerifiedOwnerAdmin()
@@ -206,6 +207,7 @@ class KhowaiBitesViewModel(
             repository.ensureUserProfile(
                 displayName = userDisplayName.ifBlank { "YummyHub Guest" },
                 email = userEmail,
+                phone = userPhone,
                 defaultZone = ServiceZone.KHOWAI
             )
         }

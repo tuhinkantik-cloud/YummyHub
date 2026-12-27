@@ -146,8 +146,12 @@ private fun AppRoot() {
                         KhowaiBitesViewModel(
                             repository = KhowaiBitesRepository(db),
                             currentUserId = user.uid,
-                            userDisplayName = user.displayName ?: user.email?.substringBefore("@") ?: "YummyHub User",
-                            userEmail = user.email
+                            userDisplayName = user.displayName?.takeIf { it.isNotBlank() }
+                                ?: user.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+                                ?: user.phoneNumber?.takeIf { it.isNotBlank() }
+                                ?: "YummyHub User",
+                            userEmail = user.email,
+                            userPhone = user.phoneNumber
                         )
                     }
                 }
