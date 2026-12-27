@@ -505,4 +505,73 @@ test("Allotment flow: Admin assigns restaurant & rider, pre-allotted rider picks
   );
 });
 
+test("Auto-allotment on order create routes to online rider and blocks offline/unregistered riderId", async () => {
+  const customerDb = testEnv.authenticatedContext(CUSTOMER_UID).firestore();
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const strangerDb = testEnv.authenticatedContext(STRANGER_UID).firestore();
+
+  // Stranger cannot spoof rider's online presence
+  await assertFails(
+    strangerDb.collection("online_riders").doc(RIDER_UID).set({
+      riderId: RIDER_UID,
+      displayName: "Spoof",
+      zone: "Khowai",
+      online: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Rider marks themselves online (non-PII presence)
+  await assertSucceeds(
+    riderDb.collection("online_riders").doc(RIDER_UID).set({
+      riderId: RIDER_UID,
+      displayName: "Bikash Debbarma",
+      zone: "Khowai",
+      online: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Customer can query online riders in Khowai
+  await assertSucceeds(
+    customerDb.collection("online_riders")
+      .where("zone", "==", "Khowai")
+      .where("online", "==", true)
+      .get()
+  );
+
+  // Cannot auto-assign a riderId who is not online
+  await assertFails(
+    customerDb.collection("orders").doc("ord_bad_rider").set(
+      validOrderPayload({ riderId: STRANGER_UID, riderName: "Ghost" })
+    )
+  );
+
+  // Can auto-assign online rider right at order creation time
+  await assertSucceeds(
+    customerDb.collection("orders").doc("ord_auto_1").set(
+      validOrderPayload({ riderId: RIDER_UID, riderName: "Bikash Debbarma" })
+    )
+  );
+
+  // Online rider immediately sees the auto-allotted PLACED order
+  await assertSucceeds(
+    riderDb.collection("orders").where("riderId", "==", RIDER_UID).get()
+  );
+
+  // Once rider goes offline, new orders cannot auto-assign them
+  await assertSucceeds(
+    riderDb.collection("online_riders").doc(RIDER_UID).update({
+      online: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    customerDb.collection("orders").doc("ord_offline_rider").set(
+      validOrderPayload({ riderId: RIDER_UID, riderName: "Bikash Debbarma" })
+    )
+  );
+});
+
+
 

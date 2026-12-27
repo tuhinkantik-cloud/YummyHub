@@ -287,14 +287,24 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                 is AppEvent.RiderAlert -> {
                     val order = event.order
                     val payout = order.deliveryFeeInr.toInt().coerceAtLeast(25) + 15
-                    DeliveryNotificationHelper.showRiderReadyNotification(
-                        context = context,
-                        orderId = order.id,
-                        restaurantName = order.restaurantName,
-                        zoneName = order.zone,
-                        payoutInr = payout
-                    )
-                    snackbarHostState.showSnackbar("Rider Alert: Pickup ready at ${order.restaurantName} (${order.zone})")
+                    if (order.statusEnum == OrderStatus.READY_FOR_PICKUP) {
+                        DeliveryNotificationHelper.showRiderReadyNotification(
+                            context = context,
+                            orderId = order.id,
+                            restaurantName = order.restaurantName,
+                            zoneName = order.zone,
+                            payoutInr = payout
+                        )
+                        snackbarHostState.showSnackbar("Rider Alert: Pickup ready at ${order.restaurantName} (${order.zone})")
+                    } else {
+                        DeliveryNotificationHelper.showOrderStatusNotification(
+                            context = context,
+                            orderId = order.id,
+                            title = "New Order Allotted! (₹$payout)",
+                            body = "${order.restaurantName} (${order.zone}) → ${order.deliveryAddress}. Waiting for kitchen acceptance."
+                        )
+                        snackbarHostState.showSnackbar("New order allotted: ${order.restaurantName} (${order.zone}) • Earn ₹$payout")
+                    }
                 }
                 is AppEvent.OrderPlaced -> {
                     showCheckout = false
@@ -429,7 +439,9 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             IconButton(
                                 onClick = {
                                     viewModel.stopSimulatedRoute()
-                                    signOutUser(credentialManager, scope)
+                                    viewModel.goOfflineBeforeSignOut {
+                                        signOutUser(credentialManager, scope)
+                                    }
                                 },
                                 modifier = Modifier.testTag("sign_out_button")
                             ) {

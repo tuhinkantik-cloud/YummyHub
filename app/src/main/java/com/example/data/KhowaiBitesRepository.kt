@@ -276,7 +276,23 @@ class KhowaiBitesRepository(
             }.getOrNull()?.takeIf { it.isNotBlank() }
                 ?: "unassigned_${restaurant.id}"
 
-            val payload = mapOf<String, Any>(
+            // Auto-allot an online rider in the same town right when the order is placed
+            val onlineRider = runCatching {
+                val ridersSnap = db.collection(ONLINE_RIDERS_COL)
+                    .whereEqualTo("zone", restaurant.zone.label)
+                    .whereEqualTo("online", true)
+                    .get()
+                    .await()
+                val candidates = ridersSnap.documents.mapNotNull { doc ->
+                    val rId = doc.getString("riderId")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val rName = doc.getString("displayName")?.takeIf { it.isNotBlank() } ?: "Delivery Partner"
+                    rId to rName
+                }
+                val otherRiders = candidates.filter { it.first != uid }
+                (otherRiders.ifEmpty { candidates }).randomOrNull()
+            }.getOrNull()
+
+            val payload = mutableMapOf<String, Any>(
                 "customerId" to uid,
                 "customerName" to customerName.trim().ifBlank { "Customer" }.take(80),
                 "customerPhone" to customerPhone.trim().take(20),
@@ -303,6 +319,10 @@ class KhowaiBitesRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (onlineRider != null) {
+                payload["riderId"] = onlineRider.first
+                payload["riderName"] = onlineRider.second.take(80)
+            }
             db.collection(ORDERS_COL).document(orderId).set(payload).await()
             Result.success(orderId)
         } catch (e: CancellationException) {
@@ -600,10 +620,27 @@ class KhowaiBitesRepository(
         throw error
     }
 
+    suspend fun syncOnlineRiderPresence(
+        displayName: String,
+        zone: ServiceZone,
+        online: Boolean
+    ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "$ONLINE_RIDERS_COL/${auth.currentUser?.uid ?: "unauth"}") {
+        val uid = requireUserId()
+        val payload = mapOf(
+            "riderId" to uid,
+            "displayName" to displayName.trim().ifBlank { "Delivery Partner" }.take(80),
+            "zone" to zone.label,
+            "online" to online,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection(ONLINE_RIDERS_COL).document(uid).set(payload).await()
+    }
+
     companion object {
         const val USERS_COL = "users"
         const val ORDERS_COL = "orders"
         const val RESTAURANT_STATUS_COL = "restaurant_status"
+        const val ONLINE_RIDERS_COL = "online_riders"
         const val OWNER_ADMIN_EMAIL = "Tuhinkantik@gmail.com"
     }
 }

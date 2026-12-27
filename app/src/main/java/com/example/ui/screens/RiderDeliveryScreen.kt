@@ -377,11 +377,11 @@ fun RiderDeliveryScreen(
             }
         }
 
-        // Pre-Allotted Orders assigned by Admin
+        // Pre-Allotted Orders (auto-assigned on order placement or by Admin)
         if (allottedPending.isNotEmpty()) {
             item {
                 Text(
-                    text = "Allotted to You (${allottedPending.size})",
+                    text = "Auto-Allotted / Assigned Orders (${allottedPending.size})",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -453,7 +453,11 @@ fun RiderDeliveryScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Waiting for kitchen to mark Ready for Pickup...",
+                                    text = when (order.statusEnum) {
+                                        OrderStatus.PLACED -> "New order allotted! Waiting for restaurant to accept..."
+                                        OrderStatus.ACCEPTED -> "Kitchen accepted! Preparing soon..."
+                                        else -> "Kitchen is cooking! Stay ready for pickup..."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)

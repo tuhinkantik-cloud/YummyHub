@@ -100,13 +100,16 @@ class KhowaiBitesViewModel(
 
     private val seenReadyOrderIds = mutableSetOf<String>()
     private var initialReadyLoadDone = false
+    private val seenAssignedOrderIds = mutableSetOf<String>()
+    private var initialAssignedLoadDone = false
     private var simulationJob: Job? = null
 
     val userProfileState: StateFlow<UiState<UserProfile?>> =
         repository.observeUserProfile(currentUserId)
             .map<UserProfile?, UiState<UserProfile?>> { profile ->
                 if (profile != null) {
-                    _selectedZone.value = ServiceZone.fromLabel(profile.selectedZone)
+                    val zone = ServiceZone.fromLabel(profile.selectedZone)
+                    _selectedZone.value = zone
                     if (!initialProfileRoleSynced) {
                         val storedRole = AppRole.fromRaw(profile.activeRole)
                         _activeRole.value = if (storedRole == AppRole.ADMIN && !isOwnerAdmin) {
@@ -115,6 +118,16 @@ class KhowaiBitesViewModel(
                             storedRole
                         }
                         initialProfileRoleSynced = true
+                    }
+                    if (_activeRole.value == AppRole.RIDER) {
+                        _riderOnline.value = profile.riderOnline
+                        viewModelScope.launch {
+                            repository.syncOnlineRiderPresence(
+                                displayName = userDisplayName.ifBlank { "Delivery Partner" },
+                                zone = zone,
+                                online = profile.riderOnline
+                            )
+                        }
                     }
                 }
                 UiState.Success(profile)
@@ -157,7 +170,7 @@ class KhowaiBitesViewModel(
                         val fresh = orders.filter { it.id !in seenReadyOrderIds }
                         fresh.forEach { order ->
                             seenReadyOrderIds.add(order.id)
-                            if (_riderOnline.value) {
+                            if (_activeRole.value == AppRole.RIDER && _riderOnline.value && order.riderId.isNullOrBlank()) {
                                 _events.tryEmit(AppEvent.RiderAlert(order))
                             }
                         }
@@ -173,7 +186,25 @@ class KhowaiBitesViewModel(
 
     val riderAssignedOrdersState: StateFlow<UiState<List<FoodOrder>>> =
         repository.observeRiderAssignedOrders(currentUserId)
-            .map<List<FoodOrder>, UiState<List<FoodOrder>>> { UiState.Success(it) }
+            .map<List<FoodOrder>, UiState<List<FoodOrder>>> { orders ->
+                if (!initialAssignedLoadDone) {
+                    seenAssignedOrderIds.addAll(orders.map { it.id })
+                    initialAssignedLoadDone = true
+                } else {
+                    val fresh = orders.filter {
+                        it.id !in seenAssignedOrderIds &&
+                            it.statusEnum != OrderStatus.DELIVERED &&
+                            it.statusEnum != OrderStatus.REJECTED
+                    }
+                    fresh.forEach { order ->
+                        seenAssignedOrderIds.add(order.id)
+                        if (_activeRole.value == AppRole.RIDER) {
+                            _events.tryEmit(AppEvent.RiderAlert(order))
+                        }
+                    }
+                }
+                UiState.Success(orders)
+            }
             .catch { error ->
                 val root = unwrapFirestoreError(error) ?: throw error
                 Log.w(TAG, "Rider assigned orders error", root)
@@ -236,6 +267,14 @@ class KhowaiBitesViewModel(
                 initialRole = safeRole,
                 applyRoleIfExisting = (initialPortalRole != null)
             )
+            if (safeRole == AppRole.RIDER) {
+                _riderOnline.value = true
+                repository.syncOnlineRiderPresence(
+                    displayName = userDisplayName.ifBlank { "Delivery Partner" },
+                    zone = _selectedZone.value,
+                    online = true
+                )
+            }
         }
     }
 
@@ -244,6 +283,13 @@ class KhowaiBitesViewModel(
         initialReadyLoadDone = false
         viewModelScope.launch {
             repository.updateUserPreferences(zone = zone)
+            if (_activeRole.value == AppRole.RIDER) {
+                repository.syncOnlineRiderPresence(
+                    displayName = userDisplayName.ifBlank { "Delivery Partner" },
+                    zone = zone,
+                    online = _riderOnline.value
+                )
+            }
         }
     }
 
@@ -274,6 +320,28 @@ class KhowaiBitesViewModel(
         _riderOnline.value = online
         viewModelScope.launch {
             repository.updateUserPreferences(riderOnline = online)
+            repository.syncOnlineRiderPresence(
+                displayName = userDisplayName.ifBlank { "Delivery Partner" },
+                zone = _selectedZone.value,
+                online = online
+            )
+        }
+    }
+
+    fun goOfflineBeforeSignOut(onDone: () -> Unit) {
+        if (_activeRole.value != AppRole.RIDER) {
+            onDone()
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                repository.syncOnlineRiderPresence(
+                    displayName = userDisplayName.ifBlank { "Delivery Partner" },
+                    zone = _selectedZone.value,
+                    online = false
+                )
+            }
+            onDone()
         }
     }
 

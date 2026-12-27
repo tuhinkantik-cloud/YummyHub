@@ -116,6 +116,16 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidOnlineRider(data) {
+      return data.keys().hasAll(['riderId', 'displayName', 'zone', 'online', 'updatedAt']) &&
+             data.keys().hasOnly(['riderId', 'displayName', 'zone', 'online', 'updatedAt']) &&
+             data.riderId is string && data.riderId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             isValidZone(data.zone) &&
+             data.online is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- Collection: /admins/{adminId} ---
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isVerifiedOwnerAdmin());
@@ -170,7 +180,10 @@ service cloud.firestore {
                        isValidOrder(incoming()) &&
                        incoming().customerId == request.auth.uid &&
                        incoming().status == 'PLACED' &&
-                       !('riderId' in incoming()) &&
+                       (!('riderId' in incoming()) ||
+                        (incoming().riderId is string &&
+                         exists(/databases/$(database)/documents/online_riders/$(incoming().riderId)) &&
+                         get(/databases/$(database)/documents/online_riders/$(incoming().riderId)).data.online == true)) &&
                        !('rejectionReason' in incoming());
 
       allow update: if isSignedIn() &&
@@ -254,6 +267,19 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
                        isValidId(restaurantId) &&
                        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Collection: /online_riders/{riderId} (non-PII presence for auto-allotment) ---
+    match /online_riders/{riderId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() &&
+                               isValidId(riderId) &&
+                               request.auth.uid == riderId &&
+                               incoming().riderId == request.auth.uid &&
+                               isValidOnlineRider(incoming());
+      allow delete: if isSignedIn() &&
+                       isValidId(riderId) &&
+                       (request.auth.uid == riderId || isAdmin());
     }
   }
 }
