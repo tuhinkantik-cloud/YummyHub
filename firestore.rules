@@ -177,15 +177,16 @@ service cloud.firestore {
                        isValidId(orderId) &&
                        isValidOrder(incoming()) &&
                        incoming().customerId == existing().customerId &&
-                       incoming().restaurantOwnerId == existing().restaurantOwnerId &&
+                       (incoming().restaurantOwnerId == existing().restaurantOwnerId || isAdmin()) &&
                        incoming().restaurantId == existing().restaurantId &&
                        incoming().totalInr == existing().totalInr &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Branch 1: Verified Owner Admin override
+                         // Branch 1: Verified Owner Admin override & allotment
                          (isAdmin() &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
-                            'status', 'paymentStatus', 'rejectionReason', 'estimatedMinutes', 'updatedAt'
+                            'status', 'paymentStatus', 'rejectionReason', 'estimatedMinutes',
+                            'restaurantOwnerId', 'riderId', 'riderName', 'updatedAt'
                           ])) ||
                          // Non-terminal role-based workflow transitions
                          (existing().status != 'DELIVERED' && existing().status != 'REJECTED' && (
@@ -195,7 +196,7 @@ service cloud.firestore {
                             ((existing().status == 'PLACED' && incoming().status in ['ACCEPTED', 'REJECTED']) ||
                              (existing().status == 'ACCEPTED' && incoming().status == 'PREPARING') ||
                              (existing().status == 'PREPARING' && incoming().status == 'READY_FOR_PICKUP'))) ||
-                           // Branch 3: Rider claim READY_FOR_PICKUP order
+                           // Branch 3: Rider claim unassigned READY_FOR_PICKUP order
                            (existing().status == 'READY_FOR_PICKUP' &&
                             !('riderId' in existing()) &&
                             incoming().riderId == request.auth.uid &&
@@ -204,18 +205,23 @@ service cloud.firestore {
                               'riderId', 'riderName', 'status', 'riderLat', 'riderLng',
                               'riderHeading', 'riderUpdatedAt', 'updatedAt'
                             ])) ||
-                           // Branch 4: Assigned Rider live GPS update or mark delivered
+                           // Branch 4: Assigned/allotted Rider start pickup, push GPS, or deliver
                            (('riderId' in existing()) &&
                             existing().riderId == request.auth.uid &&
-                            existing().status == 'OUT_FOR_DELIVERY' &&
-                            ((incoming().diff(existing()).affectedKeys().hasOnly([
-                               'riderLat', 'riderLng', 'riderHeading', 'riderUpdatedAt', 'updatedAt'
-                             ])) ||
-                             (incoming().status == 'DELIVERED' &&
+                            ((existing().status == 'READY_FOR_PICKUP' &&
+                              incoming().status == 'OUT_FOR_DELIVERY' &&
                               incoming().diff(existing()).affectedKeys().hasOnly([
-                                'status', 'paymentStatus', 'riderLat', 'riderLng',
-                                'riderHeading', 'riderUpdatedAt', 'updatedAt'
-                              ])))) ||
+                                'status', 'riderLat', 'riderLng', 'riderHeading', 'riderUpdatedAt', 'updatedAt'
+                              ])) ||
+                             (existing().status == 'OUT_FOR_DELIVERY' &&
+                              ((incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'riderLat', 'riderLng', 'riderHeading', 'riderUpdatedAt', 'updatedAt'
+                               ])) ||
+                               (incoming().status == 'DELIVERED' &&
+                                incoming().diff(existing()).affectedKeys().hasOnly([
+                                  'status', 'paymentStatus', 'riderLat', 'riderLng',
+                                  'riderHeading', 'riderUpdatedAt', 'updatedAt'
+                                ])))))) ||
                            // Branch 5: Customer cancel while PLACED
                            (existing().customerId == request.auth.uid &&
                             existing().status == 'PLACED' &&
@@ -240,10 +246,10 @@ service cloud.firestore {
                        isValidId(restaurantId) &&
                        isValidRestaurantStatus(incoming()) &&
                        (existing().ownerId == request.auth.uid || isAdmin()) &&
-                       incoming().ownerId == existing().ownerId &&
+                       (incoming().ownerId == existing().ownerId || isAdmin()) &&
                        incoming().restaurantId == existing().restaurantId &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'zone', 'acceptingOrders', 'prepTimeMinutes', 'updatedAt'
+                         'ownerId', 'zone', 'acceptingOrders', 'prepTimeMinutes', 'updatedAt'
                        ]);
       allow delete: if isSignedIn() &&
                        isValidId(restaurantId) &&

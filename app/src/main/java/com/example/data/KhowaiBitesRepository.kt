@@ -56,13 +56,22 @@ class KhowaiBitesRepository(
         displayName: String,
         email: String?,
         phone: String? = null,
-        defaultZone: ServiceZone = ServiceZone.KHOWAI
+        defaultZone: ServiceZone = ServiceZone.KHOWAI,
+        initialRole: AppRole = AppRole.CUSTOMER,
+        applyRoleIfExisting: Boolean = false
     ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "$USERS_COL/${auth.currentUser?.uid ?: "unauth"}") {
         val uid = requireUserId()
         val ref = db.collection(USERS_COL).document(uid)
         val snap = ref.get().await()
+        val safeRole = if (initialRole == AppRole.ADMIN && !isVerifiedOwnerAdmin()) {
+            AppRole.CUSTOMER
+        } else {
+            initialRole
+        }
         if (!snap.exists()) {
             val safeName = displayName.trim().ifBlank { "YummyHub User" }.take(80)
+            // Rules forbid activeRole == ADMIN on create; start as CUSTOMER then promote if verified owner
+            val createRole = if (safeRole == AppRole.ADMIN) AppRole.CUSTOMER else safeRole
             val payload = mutableMapOf<String, Any?>(
                 "userId" to uid,
                 "displayName" to safeName,
@@ -70,12 +79,38 @@ class KhowaiBitesRepository(
                 "phone" to phone?.takeIf { it.isNotBlank() }?.take(20),
                 "selectedZone" to defaultZone.label,
                 "deliveryAddress" to defaultZone.defaultLandmark,
-                "activeRole" to AppRole.CUSTOMER.name,
-                "riderOnline" to false,
+                "activeRole" to createRole.name,
+                "riderOnline" to (createRole == AppRole.RIDER),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
             ref.set(payload).await()
+            if (safeRole == AppRole.ADMIN && isVerifiedOwnerAdmin()) {
+                ref.update(
+                    mapOf(
+                        "activeRole" to AppRole.ADMIN.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        } else {
+            val updates = mutableMapOf<String, Any>()
+            if (applyRoleIfExisting && (safeRole != AppRole.ADMIN || isVerifiedOwnerAdmin())) {
+                updates["activeRole"] = safeRole.name
+                if (safeRole == AppRole.RIDER) updates["riderOnline"] = true
+            }
+            val cleanPhone = phone?.takeIf { it.isNotBlank() }?.take(20)
+            if (cleanPhone != null && snap.getString("phone").isNullOrBlank()) {
+                updates["phone"] = cleanPhone
+            }
+            val cleanEmail = email?.takeIf { it.isNotBlank() }?.take(120)
+            if (cleanEmail != null && snap.getString("email").isNullOrBlank()) {
+                updates["email"] = cleanEmail
+            }
+            if (updates.isNotEmpty()) {
+                updates["updatedAt"] = FieldValue.serverTimestamp()
+                ref.update(updates).await()
+            }
         }
     }
 
@@ -230,7 +265,17 @@ class KhowaiBitesRepository(
                 PaymentStatus.PAID.name
             }
 
-            // restaurantOwnerId is set to signed-in user so single-account testing & real partner mode both work
+            // Route order to the registered Restaurant Partner from /restaurant_status/{restaurantId};
+            // otherwise leave unassigned so Admin can allot it cleanly (never self-own as customer).
+            val registeredOwnerId = runCatching {
+                db.collection(RESTAURANT_STATUS_COL)
+                    .document(restaurant.id)
+                    .get()
+                    .await()
+                    .getString("ownerId")
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: "unassigned_${restaurant.id}"
+
             val payload = mapOf<String, Any>(
                 "customerId" to uid,
                 "customerName" to customerName.trim().ifBlank { "Customer" }.take(80),
@@ -241,7 +286,7 @@ class KhowaiBitesRepository(
                 "zone" to restaurant.zone.label,
                 "restaurantId" to restaurant.id,
                 "restaurantName" to restaurant.name.take(100),
-                "restaurantOwnerId" to uid,
+                "restaurantOwnerId" to registeredOwnerId,
                 "restaurantLat" to restaurant.lat,
                 "restaurantLng" to restaurant.lng,
                 "itemsSummary" to summary,
@@ -300,6 +345,24 @@ class KhowaiBitesRepository(
         val updates = mapOf<String, Any>(
             "riderId" to uid,
             "riderName" to riderName.trim().ifBlank { "Delivery Partner" }.take(80),
+            "status" to OrderStatus.OUT_FOR_DELIVERY.name,
+            "riderLat" to initialLat.coerceIn(-90.0, 90.0),
+            "riderLng" to initialLng.coerceIn(-180.0, 180.0),
+            "riderHeading" to 0.0,
+            "riderUpdatedAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection(ORDERS_COL).document(order.id).update(updates).await()
+    }
+
+    suspend fun startAllottedDelivery(
+        order: FoodOrder,
+        initialLat: Double,
+        initialLng: Double
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$ORDERS_COL/${order.id}") {
+        requireUserId()
+        require(order.id.isNotBlank()) { "Order ID missing." }
+        val updates = mapOf<String, Any>(
             "status" to OrderStatus.OUT_FOR_DELIVERY.name,
             "riderLat" to initialLat.coerceIn(-90.0, 90.0),
             "riderLng" to initialLng.coerceIn(-180.0, 180.0),
@@ -383,6 +446,101 @@ class KhowaiBitesRepository(
         }
         db.collection(ORDERS_COL).document(order.id).update(updates).await()
     }
+
+    suspend fun adminAllotOrder(
+        order: FoodOrder,
+        restaurantOwnerId: String?,
+        riderId: String?,
+        riderName: String?
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$ORDERS_COL/${order.id}") {
+        requireUserId()
+        val updates = mutableMapOf<String, Any>(
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (!restaurantOwnerId.isNullOrBlank()) {
+            updates["restaurantOwnerId"] = restaurantOwnerId.trim().take(128)
+        }
+        if (!riderId.isNullOrBlank()) {
+            updates["riderId"] = riderId.trim().take(128)
+            updates["riderName"] = riderName?.trim()?.ifBlank { "Delivery Partner" }?.take(80)
+                ?: "Delivery Partner"
+        }
+        require(updates.size > 1) { "Select a restaurant partner or rider to allot." }
+        db.collection(ORDERS_COL).document(order.id).update(updates).await()
+    }
+
+    suspend fun adminAssignRestaurantOwner(
+        restaurant: Restaurant,
+        ownerUid: String
+    ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "$RESTAURANT_STATUS_COL/${restaurant.id}") {
+        requireUserId()
+        val cleanOwner = ownerUid.trim().take(128)
+        require(cleanOwner.isNotBlank()) { "Select a partner account." }
+        val ref = db.collection(RESTAURANT_STATUS_COL).document(restaurant.id)
+        val snap = ref.get().await()
+        if (snap.exists()) {
+            ref.update(
+                mapOf(
+                    "ownerId" to cleanOwner,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            ref.set(
+                mapOf(
+                    "ownerId" to cleanOwner,
+                    "restaurantId" to restaurant.id,
+                    "zone" to restaurant.zone.label,
+                    "acceptingOrders" to true,
+                    "prepTimeMinutes" to restaurant.deliveryMins.coerceIn(5, 120).toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    suspend fun claimRestaurantForPartner(restaurant: Restaurant): Result<Unit> =
+        runFirestoreWrite(OperationType.WRITE, "$RESTAURANT_STATUS_COL/${restaurant.id}") {
+            val uid = requireUserId()
+            val ref = db.collection(RESTAURANT_STATUS_COL).document(restaurant.id)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                val existingOwner = snap.getString("ownerId").orEmpty()
+                if (existingOwner.isNotBlank() && existingOwner != uid && !isVerifiedOwnerAdmin()) {
+                    throw IllegalStateException(
+                        "${restaurant.name} is already linked to another partner account. Ask Admin to reassign it."
+                    )
+                }
+                if (existingOwner.isBlank() || isVerifiedOwnerAdmin()) {
+                    ref.update(
+                        mapOf(
+                            "ownerId" to uid,
+                            "zone" to restaurant.zone.label,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            } else {
+                ref.set(
+                    mapOf(
+                        "ownerId" to uid,
+                        "restaurantId" to restaurant.id,
+                        "zone" to restaurant.zone.label,
+                        "acceptingOrders" to true,
+                        "prepTimeMinutes" to restaurant.deliveryMins.coerceIn(5, 120).toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            db.collection(USERS_COL).document(uid).update(
+                mapOf(
+                    "managedRestaurantId" to restaurant.id,
+                    "selectedZone" to restaurant.zone.label,
+                    "activeRole" to AppRole.RESTAURANT.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
 
     suspend fun upsertRestaurantStatus(
         restaurant: Restaurant,

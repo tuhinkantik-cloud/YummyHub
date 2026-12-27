@@ -382,3 +382,127 @@ test("Admin RBAC: verified owner monitors & overrides; unverified spoofed email 
   await assertSucceeds(verifiedAdminDb.collection("users").get());
 });
 
+test("Allotment flow: Admin assigns restaurant & rider, pre-allotted rider picks up, non-admin denied reassignment", async () => {
+  const customerDb = testEnv.authenticatedContext(CUSTOMER_UID).firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const strangerDb = testEnv.authenticatedContext(STRANGER_UID).firestore();
+  const verifiedAdminDb = testEnv
+    .authenticatedContext("admin_uid", {
+      email: "Tuhinkantik@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  // Customer places order with unassigned placeholder owner
+  await assertSucceeds(
+    customerDb.collection("orders").doc("ord_allot_1").set(
+      validOrderPayload({ restaurantOwnerId: "unassigned_rest_khowai_royal" })
+    )
+  );
+
+  // Non-admin cannot reassign restaurantOwnerId
+  await assertFails(
+    strangerDb.collection("orders").doc("ord_allot_1").update({
+      restaurantOwnerId: STRANGER_UID,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // Admin allots order to registered Restaurant Partner & Rider
+  await assertSucceeds(
+    verifiedAdminDb.collection("orders").doc("ord_allot_1").update({
+      restaurantOwnerId: OWNER_UID,
+      riderId: RIDER_UID,
+      riderName: "Bikash Debbarma",
+      updatedAt: new Date(Date.now() - 750),
+    })
+  );
+
+  // Pre-allotted Rider can read & list their allotted order while still PLACED
+  await assertSucceeds(
+    riderDb.collection("orders").where("riderId", "==", RIDER_UID).get()
+  );
+
+  // Allotted Rider cannot start pickup before kitchen marks READY_FOR_PICKUP
+  await assertFails(
+    riderDb.collection("orders").doc("ord_allot_1").update({
+      status: "OUT_FOR_DELIVERY",
+      riderLat: 24.0681,
+      riderLng: 91.6092,
+      riderHeading: 0,
+      riderUpdatedAt: new Date(Date.now() - 700),
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+
+  // Allotted Restaurant Partner moves order PLACED -> ACCEPTED -> PREPARING -> READY_FOR_PICKUP
+  await assertSucceeds(
+    ownerDb.collection("orders").doc("ord_allot_1").update({
+      status: "ACCEPTED",
+      updatedAt: new Date(Date.now() - 650),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("orders").doc("ord_allot_1").update({
+      status: "PREPARING",
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("orders").doc("ord_allot_1").update({
+      status: "READY_FOR_PICKUP",
+      updatedAt: new Date(Date.now() - 550),
+    })
+  );
+
+  // Pre-allotted Rider starts delivery from READY_FOR_PICKUP -> OUT_FOR_DELIVERY
+  await assertSucceeds(
+    riderDb.collection("orders").doc("ord_allot_1").update({
+      status: "OUT_FOR_DELIVERY",
+      riderLat: 24.0681,
+      riderLng: 91.6092,
+      riderHeading: 180,
+      riderUpdatedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Pre-allotted Rider marks DELIVERED
+  await assertSucceeds(
+    riderDb.collection("orders").doc("ord_allot_1").update({
+      status: "DELIVERED",
+      paymentStatus: "PAID",
+      riderLat: 24.0652,
+      riderLng: 91.6054,
+      riderUpdatedAt: new Date(Date.now() - 400),
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // RestaurantStatus: Admin can assign/reassign ownerId; stranger cannot
+  await assertSucceeds(
+    ownerDb.collection("restaurant_status").doc("rest_khowai_royal").set({
+      ownerId: OWNER_UID,
+      restaurantId: "rest_khowai_royal",
+      zone: "Khowai",
+      acceptingOrders: true,
+      prepTimeMinutes: 25,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    strangerDb.collection("restaurant_status").doc("rest_khowai_royal").update({
+      ownerId: STRANGER_UID,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+  await assertSucceeds(
+    verifiedAdminDb.collection("restaurant_status").doc("rest_khowai_royal").update({
+      ownerId: STRANGER_UID,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+});
+
+

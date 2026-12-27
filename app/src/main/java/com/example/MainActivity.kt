@@ -64,6 +64,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.signOutUser
+import com.example.data.AppRole
 import com.example.data.FoodOrder
 import com.example.data.KhowaiBitesRepository
 import com.example.data.OrderStatus
@@ -127,10 +128,14 @@ private fun AppRoot() {
     }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var selectedPortalRole by remember { mutableStateOf<AppRole?>(null) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
+            if (auth.currentUser == null) {
+                selectedPortalRole = null
+            }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
@@ -138,11 +143,16 @@ private fun AppRoot() {
 
     val user = currentUser
     if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+        AuthScreen(
+            onAuthSuccess = { chosenRole ->
+                selectedPortalRole = chosenRole
+                currentUser = Firebase.auth.currentUser
+            }
+        )
     } else {
-        key(user.uid) {
+        key(user.uid, selectedPortalRole?.name ?: "auto") {
             val viewModel: KhowaiBitesViewModel = viewModel(
-                key = user.uid,
+                key = "${user.uid}_${selectedPortalRole?.name ?: "auto"}",
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY])
@@ -156,7 +166,8 @@ private fun AppRoot() {
                                 ?: user.phoneNumber?.takeIf { it.isNotBlank() }
                                 ?: "YummyHub User",
                             userEmail = user.email,
-                            userPhone = user.phoneNumber
+                            userPhone = user.phoneNumber,
+                            initialPortalRole = selectedPortalRole
                         )
                     }
                 }
@@ -212,6 +223,7 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     val selectedZone by viewModel.selectedZone.collectAsStateWithLifecycle()
+    val activeRole by viewModel.activeRole.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val cartRestaurant by viewModel.cartRestaurant.collectAsStateWithLifecycle()
@@ -231,11 +243,26 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
     val adminUsersState by viewModel.adminUsersState.collectAsStateWithLifecycle()
     val restaurantStatusesState by viewModel.restaurantStatusesState.collectAsStateWithLifecycle()
 
-    var currentTab by remember { mutableStateOf(MainTab.HOME) }
+    val visibleTabs = remember(activeRole) {
+        when (activeRole) {
+            AppRole.CUSTOMER -> listOf(MainTab.HOME, MainTab.ORDERS)
+            AppRole.RESTAURANT -> listOf(MainTab.PARTNER)
+            AppRole.RIDER -> listOf(MainTab.RIDER)
+            AppRole.ADMIN -> listOf(MainTab.ADMIN)
+        }
+    }
+
+    var currentTab by remember(activeRole) { mutableStateOf(visibleTabs.first()) }
     var showZonePicker by remember { mutableStateOf(false) }
     var showAiAssistant by remember { mutableStateOf(false) }
     var openedRestaurant by remember { mutableStateOf<Restaurant?>(null) }
     var showCheckout by remember { mutableStateOf(false) }
+
+    LaunchedEffect(visibleTabs) {
+        if (currentTab !in visibleTabs) {
+            currentTab = visibleTabs.first()
+        }
+    }
 
     val profile = (profileState as? UiState.Success)?.data
     val customerOrders = (customerOrdersState as? UiState.Success)?.data.orEmpty()
@@ -249,11 +276,6 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
 
     val activeOrder: FoodOrder? = customerOrders.firstOrNull {
         it.statusEnum != OrderStatus.DELIVERED && it.statusEnum != OrderStatus.REJECTED
-    }
-
-    val visibleTabs = remember(viewModel.isOwnerAdmin) {
-        if (viewModel.isOwnerAdmin) MainTab.entries
-        else MainTab.entries.filter { it != MainTab.ADMIN }
     }
 
     LaunchedEffect(viewModel) {
@@ -356,7 +378,7 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             FoodAsyncImage(
                                 resId = R.drawable.ic_yummyhub_logo,
                                 contentDescription = "YummyHub logo",
@@ -365,17 +387,33 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                                     .clip(CircleShape)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "YummyHub",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            ZoneSelectorPill(
-                                zone = selectedZone,
-                                onClick = { showZonePicker = true }
-                            )
+                            Column {
+                                Text(
+                                    text = "YummyHub",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = when (activeRole) {
+                                        AppRole.CUSTOMER -> "Customer"
+                                        AppRole.RESTAURANT -> "Restaurant Panel"
+                                        AppRole.RIDER -> "Rider Panel"
+                                        AppRole.ADMIN -> "Owner Admin"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            if (activeRole != AppRole.ADMIN) {
+                                Spacer(Modifier.width(8.dp))
+                                ZoneSelectorPill(
+                                    zone = selectedZone,
+                                    onClick = { showZonePicker = true }
+                                )
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
@@ -397,7 +435,7 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                    contentDescription = "Sign out",
+                                    contentDescription = "Logout and switch portal",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -406,7 +444,7 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                 }
             },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && visibleTabs.size > 1) {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         visibleTabs.forEach { tab ->
                             NavigationBarItem(
@@ -428,7 +466,7 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail) {
+                if (useRail && visibleTabs.size > 1) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxHeight()
@@ -480,11 +518,14 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                         )
                         MainTab.PARTNER -> RestaurantPartnerScreen(
                             selectedZone = selectedZone,
+                            currentUserId = viewModel.currentUserId,
+                            managedRestaurantId = profile?.managedRestaurantId,
                             orders = restaurantOrders,
                             restaurantStatuses = restaurantStatusMap,
                             busyOrderId = busyOrderId,
                             onAdvanceOrder = viewModel::restaurantAdvanceOrder,
-                            onToggleRestaurantOpen = viewModel::toggleRestaurantOpen
+                            onToggleRestaurantOpen = viewModel::toggleRestaurantOpen,
+                            onLinkRestaurant = viewModel::claimRestaurantForPartner
                         )
                         MainTab.RIDER -> RiderDeliveryScreen(
                             selectedZone = selectedZone,
@@ -495,6 +536,7 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             busyOrderId = busyOrderId,
                             onToggleOnline = viewModel::setRiderOnline,
                             onClaimOrder = viewModel::claimDelivery,
+                            onStartAllottedDelivery = viewModel::startAllottedDelivery,
                             onPushGpsPoint = viewModel::pushRiderGpsPoint,
                             onStartSimRoute = viewModel::startSimulatedRoute,
                             onStopSimRoute = viewModel::stopSimulatedRoute,
@@ -508,6 +550,8 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             restaurantStatuses = restaurantStatusMap,
                             busyOrderId = busyOrderId,
                             onAdminOverrideOrder = viewModel::adminOverrideOrder,
+                            onAdminAllotOrder = viewModel::adminAllotOrder,
+                            onAdminAssignRestaurantOwner = viewModel::adminAssignRestaurantOwner,
                             onToggleRestaurantOpen = viewModel::toggleRestaurantOpen
                         )
                     }

@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeliveryDining
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Storefront
@@ -58,11 +60,14 @@ import com.example.ui.theme.SaffronAmber
 @Composable
 fun RestaurantPartnerScreen(
     selectedZone: ServiceZone,
+    currentUserId: String,
+    managedRestaurantId: String?,
     orders: List<FoodOrder>,
     restaurantStatuses: Map<String, RestaurantStatusDoc>,
     busyOrderId: String?,
     onAdvanceOrder: (FoodOrder, OrderStatus, String?) -> Unit,
     onToggleRestaurantOpen: (Restaurant, Boolean) -> Unit,
+    onLinkRestaurant: (Restaurant) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var rejectingOrder by remember { mutableStateOf<FoodOrder?>(null) }
@@ -74,6 +79,9 @@ fun RestaurantPartnerScreen(
     }
     val completedSales = orders.filter { it.statusEnum == OrderStatus.DELIVERED }.sumOf { it.totalInr }
     val zoneKitchens = remember(selectedZone) { CatalogData.restaurantsForZone(selectedZone) }
+    val linkedRestaurant = remember(managedRestaurantId) {
+        managedRestaurantId?.let { CatalogData.findById(it) }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -105,31 +113,46 @@ fun RestaurantPartnerScreen(
             }
         }
 
-        // Kitchen Online Controls for selected town
+        // My Linked Restaurant Card (auto-routes customer orders to this account)
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(
+                    width = if (linkedRestaurant == null) 1.5.dp else 1.dp,
+                    color = if (linkedRestaurant == null) SaffronAmber else CardamomGreen
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            Icons.Rounded.Storefront,
+                            Icons.Rounded.Link,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = if (linkedRestaurant == null) SaffronAmber else CardamomGreen,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "${selectedZone.label} Kitchen Status",
-                            style = MaterialTheme.typography.titleMedium
+                            text = if (linkedRestaurant != null) "Linked: ${linkedRestaurant.name}"
+                            else "Link Your Restaurant Kitchen",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (linkedRestaurant != null)
+                            "Customer orders placed for ${linkedRestaurant.name} (${linkedRestaurant.zone.label}) route directly to this panel."
+                        else
+                            "Choose your kitchen in ${selectedZone.label} below so incoming customer orders are allotted to your account automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     zoneKitchens.forEach { rest ->
-                        val isOpen = restaurantStatuses[rest.id]?.acceptingOrders ?: true
+                        val doc = restaurantStatuses[rest.id]
+                        val isMine = (doc?.ownerId == currentUserId) || (managedRestaurantId == rest.id)
+                        val isOpen = doc?.acceptingOrders ?: true
+                        val linkingThis = busyOrderId == "link_${rest.id}"
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -140,16 +163,37 @@ fun RestaurantPartnerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(rest.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = if (isOpen) "Accepting orders" else "Paused",
+                                    text = when {
+                                        isMine && isOpen -> "Your Kitchen • Accepting orders"
+                                        isMine && !isOpen -> "Your Kitchen • Paused"
+                                        else -> "Tap Link to claim kitchen"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isOpen) CardamomGreen else MaterialTheme.colorScheme.error
+                                    color = when {
+                                        isMine && isOpen -> CardamomGreen
+                                        isMine -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
-                            Switch(
-                                checked = isOpen,
-                                onCheckedChange = { onToggleRestaurantOpen(rest, it) },
-                                modifier = Modifier.testTag("toggle_rest_${rest.id}")
-                            )
+                            if (isMine) {
+                                Switch(
+                                    checked = isOpen,
+                                    onCheckedChange = { onToggleRestaurantOpen(rest, it) },
+                                    modifier = Modifier.testTag("toggle_rest_${rest.id}")
+                                )
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onLinkRestaurant(rest) },
+                                    enabled = !linkingThis,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("link_rest_${rest.id}")
+                                ) {
+                                    Text(if (linkingThis) "Linking..." else "Link")
+                                }
+                            }
                         }
                     }
                 }
@@ -168,8 +212,11 @@ fun RestaurantPartnerScreen(
             item {
                 EmptyStatePanel(
                     icon = Icons.Rounded.Restaurant,
-                    title = "Waiting for orders",
-                    subtitle = "Place an order from the Order tab to test real-time Accept / Reject and Rider dispatch right here."
+                    title = "Waiting for allotted orders",
+                    subtitle = if (linkedRestaurant == null)
+                        "Link your restaurant above (or ask Admin to assign your account) to receive incoming customer orders."
+                    else
+                        "New orders placed for ${linkedRestaurant.name} or allotted by Admin will appear here in real time."
                 )
             }
         } else {
@@ -305,6 +352,24 @@ private fun PartnerOrderCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (!order.riderName.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.DeliveryDining,
+                        contentDescription = null,
+                        tint = CardamomGreen,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Allotted Rider: ${order.riderName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CardamomGreen,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
 
             Spacer(Modifier.height(12.dp))
             when (order.statusEnum) {

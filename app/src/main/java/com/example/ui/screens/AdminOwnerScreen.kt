@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeliveryDining
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -82,6 +85,8 @@ fun AdminOwnerScreen(
     restaurantStatuses: Map<String, RestaurantStatusDoc>,
     busyOrderId: String?,
     onAdminOverrideOrder: (FoodOrder, OrderStatus, String?) -> Unit,
+    onAdminAllotOrder: (FoodOrder, String?, String?, String?) -> Unit,
+    onAdminAssignRestaurantOwner: (Restaurant, String, String) -> Unit,
     onToggleRestaurantOpen: (Restaurant, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -104,6 +109,21 @@ fun AdminOwnerScreen(
     var zoneFilter by remember { mutableStateOf<ServiceZone?>(null) }
     var searchText by remember { mutableStateOf("") }
     var inspectingOrder by remember { mutableStateOf<FoodOrder?>(null) }
+    var assigningKitchen by remember { mutableStateOf<Restaurant?>(null) }
+
+    val usersById = remember(allUsers) { allUsers.associateBy { it.userId } }
+    val partnerCandidates = remember(allUsers) {
+        allUsers.sortedWith(
+            compareByDescending<UserProfile> { it.activeRole == "RESTAURANT" }
+                .thenBy { it.displayName.lowercase() }
+        )
+    }
+    val riderCandidates = remember(allUsers) {
+        allUsers.sortedWith(
+            compareByDescending<UserProfile> { it.activeRole == "RIDER" }
+                .thenBy { it.displayName.lowercase() }
+        )
+    }
 
     val totalRevenue = allOrders
         .filter { it.statusEnum != OrderStatus.REJECTED }
@@ -286,7 +306,9 @@ fun AdminOwnerScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     CatalogData.restaurants.forEachIndexed { idx, rest ->
-                        val isOpen = restaurantStatuses[rest.id]?.acceptingOrders ?: true
+                        val doc = restaurantStatuses[rest.id]
+                        val isOpen = doc?.acceptingOrders ?: true
+                        val ownerName = doc?.ownerId?.let { usersById[it]?.displayName }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -296,10 +318,20 @@ fun AdminOwnerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(rest.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "${rest.zone.label} • ${if (isOpen) "Live" else "Paused"}",
+                                    text = "${rest.zone.label} • ${if (isOpen) "Live" else "Paused"} • Partner: ${ownerName ?: "Unlinked"}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isOpen) CardamomGreen else MaterialTheme.colorScheme.error
+                                    color = if (ownerName == null) SaffronAmber
+                                    else if (isOpen) CardamomGreen
+                                    else MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            TextButton(
+                                onClick = { assigningKitchen = rest },
+                                modifier = Modifier.testTag("admin_assign_kitchen_${rest.id}")
+                            ) {
+                                Text("Assign")
                             }
                             Switch(
                                 checked = isOpen,
@@ -371,8 +403,11 @@ fun AdminOwnerScreen(
             }
         } else {
             items(filteredOrders, key = { it.id }) { order ->
+                val kitchenOwnerName = usersById[order.restaurantOwnerId]?.displayName
+                    ?: if (order.restaurantOwnerId.startsWith("unassigned_")) "Unassigned" else "Linked"
                 AdminOrderRow(
                     order = order,
+                    kitchenOwnerLabel = kitchenOwnerName,
                     onManage = { inspectingOrder = order }
                 )
             }
@@ -401,7 +436,7 @@ fun AdminOwnerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(user.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "${user.email ?: "no email"} • ${user.selectedZone}",
+                                    text = "${user.email ?: user.phone ?: "no contact"} • ${user.selectedZone}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -429,25 +464,102 @@ fun AdminOwnerScreen(
         }
     }
 
-    // Admin Override Dialog
+    // Admin Override & Allotment Dialog
     val order = inspectingOrder
     if (order != null) {
         val busy = busyOrderId == order.id
+        var pickedPartnerUid by remember(order.id) { mutableStateOf(order.restaurantOwnerId.takeUnless { it.startsWith("unassigned_") }) }
+        var pickedRider by remember(order.id) {
+            mutableStateOf(order.riderId?.let { usersById[it] })
+        }
+
         AlertDialog(
             onDismissRequest = { inspectingOrder = null },
-            title = { Text("Manage #${order.id.takeLast(5).uppercase()}") },
+            title = { Text("Manage & Allot #${order.id.takeLast(5).uppercase()}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text("${order.restaurantName} (${order.zone})", fontWeight = FontWeight.Bold)
                     Text("Customer: ${order.customerName} • ${order.customerPhone}", style = MaterialTheme.typography.bodySmall)
-                    Text("Rider: ${order.riderName ?: "Not assigned"}", style = MaterialTheme.typography.bodySmall)
                     Text("Items: ${order.itemsSummary}", style = MaterialTheme.typography.bodySmall)
                     Text(
-                        "Payment: ${order.paymentMethodEnum.label} • ${order.paymentStatusEnum.label} • Ref: ${order.paymentRef}",
+                        "Payment: ${order.paymentMethodEnum.label} • ${order.paymentStatusEnum.label}",
                         style = MaterialTheme.typography.labelSmall,
                         color = CardamomGreen
                     )
-                    Spacer(Modifier.height(6.dp))
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Storefront, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Allot Restaurant Partner:", style = MaterialTheme.typography.titleSmall)
+                    }
+                    if (partnerCandidates.isEmpty()) {
+                        Text("No registered accounts yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(partnerCandidates, key = { "p_${it.userId}" }) { candidate ->
+                                FilterChip(
+                                    selected = pickedPartnerUid == candidate.userId,
+                                    onClick = { pickedPartnerUid = candidate.userId },
+                                    label = {
+                                        Text(
+                                            text = if (candidate.activeRole == "RESTAURANT") "${candidate.displayName} ★" else candidate.displayName,
+                                            maxLines = 1
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.DeliveryDining, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Allot Delivery Rider:", style = MaterialTheme.typography.titleSmall)
+                    }
+                    if (riderCandidates.isEmpty()) {
+                        Text("No registered rider accounts yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(riderCandidates, key = { "r_${it.userId}" }) { candidate ->
+                                FilterChip(
+                                    selected = pickedRider?.userId == candidate.userId,
+                                    onClick = { pickedRider = candidate },
+                                    label = {
+                                        Text(
+                                            text = if (candidate.activeRole == "RIDER") "${candidate.displayName} ★" else candidate.displayName,
+                                            maxLines = 1
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            onAdminAllotOrder(
+                                order,
+                                pickedPartnerUid,
+                                pickedRider?.userId,
+                                pickedRider?.displayName
+                            )
+                            inspectingOrder = null
+                        },
+                        enabled = !busy && (pickedPartnerUid != null || pickedRider != null),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_save_allotment_button")
+                    ) {
+                        Text("Save Allotment")
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text("Owner Override Actions:", style = MaterialTheme.typography.titleSmall)
                     Button(
                         onClick = {
@@ -488,6 +600,55 @@ fun AdminOwnerScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { inspectingOrder = null }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    // Assign Kitchen Owner Dialog
+    val kitchen = assigningKitchen
+    if (kitchen != null) {
+        AlertDialog(
+            onDismissRequest = { assigningKitchen = null },
+            title = { Text("Assign Partner for ${kitchen.name}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Every customer order placed for ${kitchen.name} (${kitchen.zone.label}) will auto-route to the selected partner account.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (partnerCandidates.isEmpty()) {
+                        Text("Ask the restaurant owner to sign in once via the Restaurant portal first.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        partnerCandidates.forEach { user ->
+                            OutlinedButton(
+                                onClick = {
+                                    onAdminAssignRestaurantOwner(kitchen, user.userId, user.displayName)
+                                    assigningKitchen = null
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Text(
+                                    text = "${user.displayName} (${user.activeRole})",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { assigningKitchen = null }) {
                     Text("Close")
                 }
             }
@@ -542,6 +703,7 @@ private fun PaymentSplitPill(
 @Composable
 private fun AdminOrderRow(
     order: FoodOrder,
+    kitchenOwnerLabel: String,
     onManage: () -> Unit
 ) {
     Surface(
@@ -575,9 +737,10 @@ private fun AdminOrderRow(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Customer: ${order.customerName} • Rider: ${order.riderName ?: "Unassigned"}",
+                text = "Customer: ${order.customerName} • Partner: $kitchenOwnerLabel • Rider: ${order.riderName ?: "Unassigned"}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (kitchenOwnerLabel == "Unassigned" || order.riderName.isNullOrBlank()) SaffronAmber
+                else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(4.dp))
             Row(

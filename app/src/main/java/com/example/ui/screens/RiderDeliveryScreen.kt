@@ -77,6 +77,7 @@ fun RiderDeliveryScreen(
     busyOrderId: String?,
     onToggleOnline: (Boolean) -> Unit,
     onClaimOrder: (FoodOrder, Double?, Double?) -> Unit,
+    onStartAllottedDelivery: (FoodOrder, Double?, Double?) -> Unit,
     onPushGpsPoint: (String, Double, Double, Double) -> Unit,
     onStartSimRoute: (FoodOrder) -> Unit,
     onStopSimRoute: () -> Unit,
@@ -109,7 +110,16 @@ fun RiderDeliveryScreen(
     }
 
     val activeDeliveries = assignedOrders.filter { it.statusEnum == OrderStatus.OUT_FOR_DELIVERY }
+    val allottedPending = assignedOrders.filter {
+        it.statusEnum == OrderStatus.PLACED ||
+            it.statusEnum == OrderStatus.ACCEPTED ||
+            it.statusEnum == OrderStatus.PREPARING ||
+            it.statusEnum == OrderStatus.READY_FOR_PICKUP
+    }
     val completedDeliveries = assignedOrders.filter { it.statusEnum == OrderStatus.DELIVERED }
+    val openPickupQueue = remember(availableOrders) {
+        availableOrders.filter { it.riderId.isNullOrBlank() }
+    }
     val earningsInr = completedDeliveries.sumOf { (it.deliveryFeeInr.toInt().coerceAtLeast(25)) + 15 }
 
     // Stream live device GPS coordinates into active Firestore order when enabled
@@ -367,6 +377,94 @@ fun RiderDeliveryScreen(
             }
         }
 
+        // Pre-Allotted Orders assigned by Admin
+        if (allottedPending.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Allotted to You (${allottedPending.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+            items(allottedPending, key = { "allot_${it.id}" }) { order ->
+                val isReady = order.statusEnum == OrderStatus.READY_FOR_PICKUP
+                val estPayout = order.deliveryFeeInr.toInt().coerceAtLeast(25) + 15
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        width = if (isReady) 1.5.dp else 1.dp,
+                        color = if (isReady) CardamomGreen else SaffronAmber
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("allotted_order_${order.id}")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(order.restaurantName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "#${order.id.takeLast(5).uppercase()} • Earn ₹$estPayout",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CardamomGreen
+                                )
+                            }
+                            OrderStatusPill(order.statusEnum)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Drop: ${order.deliveryAddress} (${order.zone})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Customer: ${order.customerName} • ${order.itemCount} items • ${order.paymentMethodEnum.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        if (isReady) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val last = tracker.getLastLocationOrNull()
+                                        onStartAllottedDelivery(order, last?.lat, last?.lng)
+                                    }
+                                },
+                                enabled = busyOrderId != order.id,
+                                colors = ButtonDefaults.buttonColors(containerColor = CardamomGreen),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("start_allotted_${order.id}")
+                            ) {
+                                Text("Pick Up & Start GPS Delivery", fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Waiting for kitchen to mark Ready for Pickup...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Available Pickups Ready in Zone
         item {
             Row(
@@ -380,23 +478,23 @@ fun RiderDeliveryScreen(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = "Ready for Pickup in ${selectedZone.label} (${availableOrders.size})",
+                    text = "Open Pickups in ${selectedZone.label} (${openPickupQueue.size})",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )
             }
         }
 
-        if (availableOrders.isEmpty()) {
+        if (openPickupQueue.isEmpty()) {
             item {
                 EmptyStatePanel(
                     icon = Icons.Rounded.DeliveryDining,
                     title = "No pickup alerts right now",
-                    subtitle = "When a kitchen marks an order Ready in ${selectedZone.label}, you'll receive an instant delivery alert here."
+                    subtitle = "Orders allotted to you by Admin or marked Ready in ${selectedZone.label} appear here instantly."
                 )
             }
         } else {
-            items(availableOrders, key = { it.id }) { order ->
+            items(openPickupQueue, key = { it.id }) { order ->
                 val estPayout = order.deliveryFeeInr.toInt().coerceAtLeast(25) + 15
                 Surface(
                     shape = RoundedCornerShape(18.dp),

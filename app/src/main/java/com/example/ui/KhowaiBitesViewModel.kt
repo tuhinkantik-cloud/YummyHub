@@ -47,16 +47,26 @@ class KhowaiBitesViewModel(
     val currentUserId: String,
     val userDisplayName: String,
     val userEmail: String?,
-    val userPhone: String? = null
+    val userPhone: String? = null,
+    val initialPortalRole: AppRole? = null
 ) : ViewModel() {
 
     val isOwnerAdmin: Boolean = repository.isVerifiedOwnerAdmin()
 
+    private val effectiveInitialRole: AppRole = when {
+        initialPortalRole == AppRole.ADMIN && !isOwnerAdmin -> AppRole.ADMIN // Show access-denied Admin panel cleanly
+        initialPortalRole != null -> initialPortalRole
+        isOwnerAdmin -> AppRole.ADMIN
+        else -> AppRole.CUSTOMER
+    }
+
     private val _selectedZone = MutableStateFlow(ServiceZone.KHOWAI)
     val selectedZone: StateFlow<ServiceZone> = _selectedZone.asStateFlow()
 
-    private val _activeRole = MutableStateFlow(AppRole.CUSTOMER)
+    private val _activeRole = MutableStateFlow(effectiveInitialRole)
     val activeRole: StateFlow<AppRole> = _activeRole.asStateFlow()
+
+    private var initialProfileRoleSynced = (initialPortalRole != null)
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -97,6 +107,15 @@ class KhowaiBitesViewModel(
             .map<UserProfile?, UiState<UserProfile?>> { profile ->
                 if (profile != null) {
                     _selectedZone.value = ServiceZone.fromLabel(profile.selectedZone)
+                    if (!initialProfileRoleSynced) {
+                        val storedRole = AppRole.fromRaw(profile.activeRole)
+                        _activeRole.value = if (storedRole == AppRole.ADMIN && !isOwnerAdmin) {
+                            AppRole.CUSTOMER
+                        } else {
+                            storedRole
+                        }
+                        initialProfileRoleSynced = true
+                    }
                 }
                 UiState.Success(profile)
             }
@@ -204,11 +223,18 @@ class KhowaiBitesViewModel(
 
     init {
         viewModelScope.launch {
+            val safeRole = if (initialPortalRole == AppRole.ADMIN && !isOwnerAdmin) {
+                AppRole.CUSTOMER
+            } else {
+                initialPortalRole ?: effectiveInitialRole
+            }
             repository.ensureUserProfile(
                 displayName = userDisplayName.ifBlank { "YummyHub Guest" },
                 email = userEmail,
                 phone = userPhone,
-                defaultZone = ServiceZone.KHOWAI
+                defaultZone = ServiceZone.KHOWAI,
+                initialRole = safeRole,
+                applyRoleIfExisting = (initialPortalRole != null)
             )
         }
     }
@@ -538,6 +564,35 @@ class KhowaiBitesViewModel(
         }
     }
 
+    fun claimRestaurantForPartner(restaurant: Restaurant) {
+        viewModelScope.launch {
+            _busyOrderId.value = "link_${restaurant.id}"
+            val result = repository.claimRestaurantForPartner(restaurant)
+            _busyOrderId.value = null
+            result.onSuccess {
+                _selectedZone.value = restaurant.zone
+                _events.tryEmit(AppEvent.Toast("${restaurant.name} linked! Customer orders will route to your kitchen."))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Could not link restaurant", true))
+            }
+        }
+    }
+
+    fun startAllottedDelivery(order: FoodOrder, currentLat: Double?, currentLng: Double?) {
+        viewModelScope.launch {
+            _busyOrderId.value = order.id
+            val lat = currentLat ?: order.restaurantLat
+            val lng = currentLng ?: order.restaurantLng
+            val result = repository.startAllottedDelivery(order, lat, lng)
+            _busyOrderId.value = null
+            result.onSuccess {
+                _events.tryEmit(AppEvent.Toast("Order picked up! Share live GPS on route."))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Could not start pickup", true))
+            }
+        }
+    }
+
     fun adminOverrideOrder(order: FoodOrder, nextStatus: OrderStatus, reason: String? = null) {
         viewModelScope.launch {
             _busyOrderId.value = order.id
@@ -547,6 +602,35 @@ class KhowaiBitesViewModel(
                 _events.tryEmit(AppEvent.Toast("Admin updated #${order.id.takeLast(5).uppercase()} → ${nextStatus.label}"))
             }.onFailure { err ->
                 _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Admin action failed", true))
+            }
+        }
+    }
+
+    fun adminAllotOrder(
+        order: FoodOrder,
+        restaurantOwnerId: String?,
+        riderId: String?,
+        riderName: String?
+    ) {
+        viewModelScope.launch {
+            _busyOrderId.value = order.id
+            val result = repository.adminAllotOrder(order, restaurantOwnerId, riderId, riderName)
+            _busyOrderId.value = null
+            result.onSuccess {
+                _events.tryEmit(AppEvent.Toast("Order #${order.id.takeLast(5).uppercase()} allotted successfully!"))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Allotment failed", true))
+            }
+        }
+    }
+
+    fun adminAssignRestaurantOwner(restaurant: Restaurant, ownerUid: String, ownerName: String) {
+        viewModelScope.launch {
+            val result = repository.adminAssignRestaurantOwner(restaurant, ownerUid)
+            result.onSuccess {
+                _events.tryEmit(AppEvent.Toast("${restaurant.name} assigned to $ownerName"))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Assignment failed", true))
             }
         }
     }
