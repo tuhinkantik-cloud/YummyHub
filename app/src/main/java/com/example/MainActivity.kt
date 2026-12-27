@@ -84,6 +84,7 @@ import com.example.ui.screens.RiderDeliveryScreen
 import com.example.ui.theme.KhowaiBitesTheme
 import com.example.util.DeliveryNotificationHelper
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -111,6 +112,15 @@ private enum class MainTab(val label: String, val icon: ImageVector, val testTag
 
 @Composable
 private fun AppRoot() {
+    val context = LocalContext.current
+    val isFirebaseReady = remember(context) {
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+    }
+    if (!isFirebaseReady) {
+        FirebaseConfigMissingScreen()
+        return
+    }
+
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -143,6 +153,44 @@ private fun AppRoot() {
                 }
             )
             MainAuthenticatedShell(viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+private fun FirebaseConfigMissingScreen() {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            FoodAsyncImage(
+                resId = R.drawable.ic_yummyhub_logo,
+                contentDescription = "YummyHub logo",
+                modifier = Modifier
+                    .size(96.dp)
+                    .clip(CircleShape)
+            )
+            Spacer(modifier = Modifier.size(20.dp))
+            Text(
+                text = "YummyHub Setup Needed",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.size(12.dp))
+            Text(
+                text = "This APK was built without app/google-services.json, so Firebase Sign-In and live orders cannot connect yet. Add your GOOGLE_SERVICES_JSON secret in GitHub and rebuild the APK.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
         }
     }
 }
