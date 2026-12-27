@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, selected delivery zone in Khowai district, delivery address, and active app role.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "displayName": { "type": "string", "description": "User full name." },
+        "email": { "type": "string", "description": "User email address (private to owner)." },
+        "phone": { "type": "string", "description": "Contact phone number (private to owner)." },
+        "selectedZone": {
+          "type": "string",
+          "enum": ["Khowai", "Kalyanpur", "Teliamura"],
+          "description": "Active service town in Khowai district, Tripura."
+        },
+        "deliveryAddress": { "type": "string", "description": "Default doorstep delivery address." },
+        "activeRole": {
+          "type": "string",
+          "enum": ["CUSTOMER", "RESTAURANT", "RIDER", "ADMIN"],
+          "description": "Active workspace mode."
+        },
+        "riderOnline": { "type": "boolean", "description": "Whether rider is online for delivery alerts." },
+        "managedRestaurantId": { "type": "string", "description": "Selected restaurant ID managed in partner mode." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "selectedZone", "activeRole", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Real-time food delivery order shared between customer, restaurant partner, and assigned rider across Khowai, Kalyanpur, and Teliamura.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "description": "Firebase Auth UID of the customer who placed the order." },
+        "customerName": { "type": "string", "description": "Display name of customer." },
+        "customerPhone": { "type": "string", "description": "Delivery contact phone." },
+        "deliveryAddress": { "type": "string", "description": "Delivery address inside Khowai, Kalyanpur, or Teliamura." },
+        "customerLat": { "type": "number", "description": "Customer delivery latitude." },
+        "customerLng": { "type": "number", "description": "Customer delivery longitude." },
+        "zone": {
+          "type": "string",
+          "enum": ["Khowai", "Kalyanpur", "Teliamura"],
+          "description": "Service town for routing and rider notifications."
+        },
+        "restaurantId": { "type": "string", "description": "Catalog restaurant identifier." },
+        "restaurantName": { "type": "string", "description": "Restaurant display name." },
+        "restaurantOwnerId": { "type": "string", "description": "Firebase Auth UID authorized to accept/reject the order." },
+        "restaurantLat": { "type": "number", "description": "Restaurant pickup latitude." },
+        "restaurantLng": { "type": "number", "description": "Restaurant pickup longitude." },
+        "itemsSummary": { "type": "string", "description": "Concise summary of ordered items and quantities." },
+        "itemCount": { "type": "integer", "description": "Total number of item units in the order." },
+        "subtotalInr": { "type": "integer", "description": "Items subtotal in INR." },
+        "deliveryFeeInr": { "type": "integer", "description": "Delivery fee in INR." },
+        "discountInr": { "type": "integer", "description": "Coupon discount in INR." },
+        "totalInr": { "type": "integer", "description": "Final payable amount in INR." },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["UPI", "CARD", "COD"],
+          "description": "Selected payment method."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["PAID", "COD_PENDING", "REFUNDED"],
+          "description": "Current payment status."
+        },
+        "paymentRef": { "type": "string", "description": "Masked payment reference (last 4 digits or UPI txn reference; never raw card numbers or CVV)." },
+        "status": {
+          "type": "string",
+          "enum": ["PLACED", "ACCEPTED", "PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "DELIVERED", "REJECTED"],
+          "description": "Order lifecycle status."
+        },
+        "rejectionReason": { "type": "string", "description": "Optional reason when restaurant rejects or customer cancels." },
+        "riderId": { "type": "string", "description": "Firebase Auth UID of the assigned delivery rider." },
+        "riderName": { "type": "string", "description": "Display name of the assigned delivery rider." },
+        "riderLat": { "type": "number", "description": "Live GPS latitude reported by the rider." },
+        "riderLng": { "type": "number", "description": "Live GPS longitude reported by the rider." },
+        "riderHeading": { "type": "number", "description": "Rider bearing in degrees (0-360)." },
+        "riderUpdatedAt": { "type": "string", "format": "date-time", "description": "Last live GPS update server timestamp." },
+        "estimatedMinutes": { "type": "integer", "description": "Estimated delivery time in minutes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "customerId",
+        "customerName",
+        "customerPhone",
+        "deliveryAddress",
+        "customerLat",
+        "customerLng",
+        "zone",
+        "restaurantId",
+        "restaurantName",
+        "restaurantOwnerId",
+        "restaurantLat",
+        "restaurantLng",
+        "itemsSummary",
+        "itemCount",
+        "subtotalInr",
+        "deliveryFeeInr",
+        "discountInr",
+        "totalInr",
+        "paymentMethod",
+        "paymentStatus",
+        "paymentRef",
+        "status",
+        "estimatedMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RestaurantStatus": {
+      "title": "RestaurantStatus",
+      "description": "Optional live open/paused override managed by a restaurant partner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Firebase Auth UID of the partner managing this restaurant." },
+        "restaurantId": { "type": "string", "description": "Catalog restaurant identifier." },
+        "zone": { "type": "string", "enum": ["Khowai", "Kalyanpur", "Teliamura"] },
+        "acceptingOrders": { "type": "boolean", "description": "Whether the kitchen is accepting incoming orders." },
+        "prepTimeMinutes": { "type": "integer", "description": "Estimated preparation time in minutes." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "restaurantId", "zone", "acceptingOrders", "prepTimeMinutes", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile, delivery address, active zone, and role settings."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Live food delivery orders across Khowai, Kalyanpur, and Teliamura with action-based restaurant and rider transitions."
+    },
+    "/restaurant_status/{restaurantId}": {
+      "schema": { "$ref": "#/entities/RestaurantStatus" },
+      "description": "Live open/closed toggle and prep time managed by restaurant owners."
+    },
+    "/admins/{adminId}": {
+      "schema": "object",
+      "description": "Trusted owner/admin UID registry managed exclusively by the verified owner account."
+    }
+  }
+}

@@ -1,0 +1,449 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+
+class KhowaiBitesRepository(
+    private val db: FirebaseFirestore
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val auth get() = Firebase.auth
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("Please sign in with Google to continue.")
+
+    fun isVerifiedOwnerAdmin(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.isEmailVerified && user.email.equals(OWNER_ADMIN_EMAIL, ignoreCase = true)
+    }
+
+    // --- User Profile ---
+
+    fun observeUserProfile(userId: String): Flow<UserProfile?> =
+        db.collection(USERS_COL).document(userId)
+            .snapshots()
+            .map { snapshot ->
+                if (snapshot.exists()) {
+                    snapshot.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } else {
+                    null
+                }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.GET, "$USERS_COL/$userId", userId)
+            }
+
+    suspend fun ensureUserProfile(
+        displayName: String,
+        email: String?,
+        defaultZone: ServiceZone = ServiceZone.KHOWAI
+    ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "$USERS_COL/${auth.currentUser?.uid ?: "unauth"}") {
+        val uid = requireUserId()
+        val ref = db.collection(USERS_COL).document(uid)
+        val snap = ref.get().await()
+        if (!snap.exists()) {
+            val safeName = displayName.trim().ifBlank { "YummyHub User" }.take(80)
+            val payload = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "displayName" to safeName,
+                "email" to email?.take(120),
+                "selectedZone" to defaultZone.label,
+                "deliveryAddress" to defaultZone.defaultLandmark,
+                "activeRole" to AppRole.CUSTOMER.name,
+                "riderOnline" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+            ref.set(payload).await()
+        }
+    }
+
+    suspend fun updateUserPreferences(
+        zone: ServiceZone? = null,
+        deliveryAddress: String? = null,
+        phone: String? = null,
+        activeRole: AppRole? = null,
+        riderOnline: Boolean? = null,
+        managedRestaurantId: String? = null
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$USERS_COL/${auth.currentUser?.uid ?: "unauth"}") {
+        val uid = requireUserId()
+        val updates = mutableMapOf<String, Any>(
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (zone != null) updates["selectedZone"] = zone.label
+        if (deliveryAddress != null) updates["deliveryAddress"] = deliveryAddress.trim().take(220)
+        if (phone != null) updates["phone"] = phone.trim().take(20)
+        if (activeRole != null && (activeRole != AppRole.ADMIN || isVerifiedOwnerAdmin())) {
+            updates["activeRole"] = activeRole.name
+        }
+        if (riderOnline != null) updates["riderOnline"] = riderOnline
+        if (managedRestaurantId != null) updates["managedRestaurantId"] = managedRestaurantId.take(80)
+
+        db.collection(USERS_COL).document(uid).update(updates).await()
+    }
+
+    // --- Real-Time Orders Streams ---
+
+    fun observeCustomerOrders(userId: String): Flow<List<FoodOrder>> =
+        db.collection(ORDERS_COL)
+            .whereEqualTo("customerId", userId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(FoodOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, ORDERS_COL, userId)
+            }
+
+    fun observeRestaurantOrders(ownerId: String): Flow<List<FoodOrder>> =
+        db.collection(ORDERS_COL)
+            .whereEqualTo("restaurantOwnerId", ownerId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(FoodOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, ORDERS_COL, ownerId)
+            }
+
+    fun observeReadyForPickupOrders(zone: ServiceZone, userId: String): Flow<List<FoodOrder>> =
+        db.collection(ORDERS_COL)
+            .whereEqualTo("status", OrderStatus.READY_FOR_PICKUP.name)
+            .whereEqualTo("zone", zone.label)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(FoodOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, ORDERS_COL, userId)
+            }
+
+    fun observeRiderAssignedOrders(riderId: String): Flow<List<FoodOrder>> =
+        db.collection(ORDERS_COL)
+            .whereEqualTo("riderId", riderId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(FoodOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, ORDERS_COL, riderId)
+            }
+
+    fun observeAllOrdersForAdmin(adminUid: String): Flow<List<FoodOrder>> =
+        db.collection(ORDERS_COL)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(FoodOrder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, ORDERS_COL, adminUid)
+            }
+
+    fun observeAllUsersForAdmin(adminUid: String): Flow<List<UserProfile>> =
+        db.collection(USERS_COL)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, USERS_COL, adminUid)
+            }
+
+    fun observeOwnedRestaurantStatuses(ownerId: String): Flow<List<RestaurantStatusDoc>> =
+        db.collection(RESTAURANT_STATUS_COL)
+            .whereEqualTo("ownerId", ownerId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RestaurantStatusDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, RESTAURANT_STATUS_COL, ownerId)
+            }
+
+    fun observeAllRestaurantStatusesForAdmin(adminUid: String): Flow<List<RestaurantStatusDoc>> =
+        db.collection(RESTAURANT_STATUS_COL)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RestaurantStatusDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, RESTAURANT_STATUS_COL, adminUid)
+            }
+
+    // --- Order Mutations ---
+
+    suspend fun placeOrder(
+        restaurant: Restaurant,
+        cart: List<CartEntry>,
+        customerName: String,
+        customerPhone: String,
+        deliveryAddress: String,
+        customerLat: Double,
+        customerLng: Double,
+        subtotalInr: Int,
+        deliveryFeeInr: Int,
+        discountInr: Int,
+        paymentMethod: PaymentMethod,
+        paymentRef: String
+    ): Result<String> {
+        val orderId = "ord_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "$ORDERS_COL/$orderId"
+        return try {
+            val uid = requireUserId()
+            require(cart.isNotEmpty()) { "Cart is empty." }
+            val trimmedAddress = deliveryAddress.trim()
+            require(trimmedAddress.length >= 3) { "Please enter a valid delivery address." }
+
+            val itemCount = cart.sumOf { it.quantity }.coerceIn(1, 100)
+            val summary = cart.joinToString(", ") { "${it.quantity}x ${it.item.name}" }.take(600)
+            val total = (subtotalInr + deliveryFeeInr - discountInr).coerceAtLeast(1)
+            val paymentStatus = if (paymentMethod == PaymentMethod.COD) {
+                PaymentStatus.COD_PENDING.name
+            } else {
+                PaymentStatus.PAID.name
+            }
+
+            // restaurantOwnerId is set to signed-in user so single-account testing & real partner mode both work
+            val payload = mapOf<String, Any>(
+                "customerId" to uid,
+                "customerName" to customerName.trim().ifBlank { "Customer" }.take(80),
+                "customerPhone" to customerPhone.trim().take(20),
+                "deliveryAddress" to trimmedAddress.take(220),
+                "customerLat" to customerLat.coerceIn(-90.0, 90.0),
+                "customerLng" to customerLng.coerceIn(-180.0, 180.0),
+                "zone" to restaurant.zone.label,
+                "restaurantId" to restaurant.id,
+                "restaurantName" to restaurant.name.take(100),
+                "restaurantOwnerId" to uid,
+                "restaurantLat" to restaurant.lat,
+                "restaurantLng" to restaurant.lng,
+                "itemsSummary" to summary,
+                "itemCount" to itemCount.toLong(),
+                "subtotalInr" to subtotalInr.toLong(),
+                "deliveryFeeInr" to deliveryFeeInr.toLong(),
+                "discountInr" to discountInr.toLong(),
+                "totalInr" to total.toLong(),
+                "paymentMethod" to paymentMethod.name,
+                "paymentStatus" to paymentStatus,
+                "paymentRef" to paymentRef.take(80),
+                "status" to OrderStatus.PLACED.name,
+                "estimatedMinutes" to restaurant.deliveryMins.coerceIn(5, 180).toLong(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection(ORDERS_COL).document(orderId).set(payload).await()
+            Result.success(orderId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateOrderByRestaurant(
+        order: FoodOrder,
+        nextStatus: OrderStatus,
+        rejectionReason: String? = null
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$ORDERS_COL/${order.id}") {
+        requireUserId()
+        require(order.id.isNotBlank()) { "Order ID missing." }
+        val updates = mutableMapOf<String, Any>(
+            "status" to nextStatus.name,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (nextStatus == OrderStatus.REJECTED) {
+            updates["rejectionReason"] = (rejectionReason?.trim()?.ifBlank { "Restaurant unavailable" }
+                ?: "Restaurant unavailable").take(200)
+            if (order.paymentStatusEnum == PaymentStatus.PAID) {
+                updates["paymentStatus"] = PaymentStatus.REFUNDED.name
+            }
+        }
+        db.collection(ORDERS_COL).document(order.id).update(updates).await()
+    }
+
+    suspend fun claimOrderAsRider(
+        order: FoodOrder,
+        riderName: String,
+        initialLat: Double,
+        initialLng: Double
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$ORDERS_COL/${order.id}") {
+        val uid = requireUserId()
+        require(order.id.isNotBlank()) { "Order ID missing." }
+        val updates = mapOf<String, Any>(
+            "riderId" to uid,
+            "riderName" to riderName.trim().ifBlank { "Delivery Partner" }.take(80),
+            "status" to OrderStatus.OUT_FOR_DELIVERY.name,
+            "riderLat" to initialLat.coerceIn(-90.0, 90.0),
+            "riderLng" to initialLng.coerceIn(-180.0, 180.0),
+            "riderHeading" to 0.0,
+            "riderUpdatedAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection(ORDERS_COL).document(order.id).update(updates).await()
+    }
+
+    suspend fun pushRiderLocation(
+        orderId: String,
+        lat: Double,
+        lng: Double,
+        heading: Double = 0.0
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$ORDERS_COL/$orderId") {
+        requireUserId()
+        require(orderId.isNotBlank()) { "Order ID missing." }
+        val updates = mapOf<String, Any>(
+            "riderLat" to lat.coerceIn(-90.0, 90.0),
+            "riderLng" to lng.coerceIn(-180.0, 180.0),
+            "riderHeading" to ((heading % 360.0) + 360.0) % 360.0,
+            "riderUpdatedAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        db.collection(ORDERS_COL).document(orderId).update(updates).await()
+    }
+
+    suspend fun markOrderDelivered(order: FoodOrder): Result<Unit> =
+        runFirestoreWrite(OperationType.UPDATE, "$ORDERS_COL/${order.id}") {
+            requireUserId()
+            require(order.id.isNotBlank()) { "Order ID missing." }
+            val updates = mapOf<String, Any>(
+                "status" to OrderStatus.DELIVERED.name,
+                "paymentStatus" to PaymentStatus.PAID.name,
+                "riderLat" to order.customerLat,
+                "riderLng" to order.customerLng,
+                "riderUpdatedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection(ORDERS_COL).document(order.id).update(updates).await()
+        }
+
+    suspend fun cancelOrderByCustomer(order: FoodOrder, reason: String = "Cancelled by customer"): Result<Unit> =
+        runFirestoreWrite(OperationType.UPDATE, "$ORDERS_COL/${order.id}") {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "status" to OrderStatus.REJECTED.name,
+                "rejectionReason" to reason.take(200),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (order.paymentStatusEnum == PaymentStatus.PAID) {
+                updates["paymentStatus"] = PaymentStatus.REFUNDED.name
+            }
+            db.collection(ORDERS_COL).document(order.id).update(updates).await()
+        }
+
+    // --- Admin Owner Override Controls ---
+
+    suspend fun adminUpdateOrder(
+        order: FoodOrder,
+        nextStatus: OrderStatus,
+        reason: String? = null,
+        estimatedMinutes: Int? = null
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$ORDERS_COL/${order.id}") {
+        requireUserId()
+        val updates = mutableMapOf<String, Any>(
+            "status" to nextStatus.name,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (nextStatus == OrderStatus.REJECTED) {
+            updates["rejectionReason"] = (reason?.ifBlank { "Resolved by Admin" } ?: "Resolved by Admin").take(200)
+            if (order.paymentStatusEnum == PaymentStatus.PAID) {
+                updates["paymentStatus"] = PaymentStatus.REFUNDED.name
+            }
+        } else if (nextStatus == OrderStatus.DELIVERED) {
+            updates["paymentStatus"] = PaymentStatus.PAID.name
+        }
+        if (estimatedMinutes != null) {
+            updates["estimatedMinutes"] = estimatedMinutes.coerceIn(5, 180).toLong()
+        }
+        db.collection(ORDERS_COL).document(order.id).update(updates).await()
+    }
+
+    suspend fun upsertRestaurantStatus(
+        restaurant: Restaurant,
+        acceptingOrders: Boolean,
+        prepTimeMinutes: Int = restaurant.deliveryMins
+    ): Result<Unit> = runFirestoreWrite(OperationType.WRITE, "$RESTAURANT_STATUS_COL/${restaurant.id}") {
+        val uid = requireUserId()
+        val ref = db.collection(RESTAURANT_STATUS_COL).document(restaurant.id)
+        val snap = ref.get().await()
+        if (snap.exists()) {
+            ref.update(
+                mapOf(
+                    "zone" to restaurant.zone.label,
+                    "acceptingOrders" to acceptingOrders,
+                    "prepTimeMinutes" to prepTimeMinutes.coerceIn(5, 120).toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            ref.set(
+                mapOf(
+                    "ownerId" to uid,
+                    "restaurantId" to restaurant.id,
+                    "zone" to restaurant.zone.label,
+                    "acceptingOrders" to acceptingOrders,
+                    "prepTimeMinutes" to prepTimeMinutes.coerceIn(5, 120).toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    private suspend fun runFirestoreWrite(
+        op: OperationType,
+        path: String,
+        block: suspend () -> Unit
+    ): Result<Unit> = try {
+        block()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, op, path)
+        Result.failure(e)
+    }
+
+    private fun logAndRethrowIfPureCancel(
+        error: Throwable,
+        op: OperationType,
+        path: String,
+        expectedUid: String
+    ): Nothing {
+        val root = unwrapFirestoreError(error) ?: throw error
+        if (auth.currentUser?.uid == expectedUid) {
+            handleFirestoreError(root, op, path)
+        }
+        throw error
+    }
+
+    companion object {
+        const val USERS_COL = "users"
+        const val ORDERS_COL = "orders"
+        const val RESTAURANT_STATUS_COL = "restaurant_status"
+        const val OWNER_ADMIN_EMAIL = "Tuhinkantik@gmail.com"
+    }
+}

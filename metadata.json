@@ -1,0 +1,6 @@
+{
+  "name": "YummyHub",
+  "description": "Food delivery app for Khowai, Kalyanpur, and Teliamura with restaurant search, UPI & card payments, real-time order tracking, order history, restaurant order management, rider delivery notifications, and live GPS tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

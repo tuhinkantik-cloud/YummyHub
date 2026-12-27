@@ -1,0 +1,253 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwnerAdmin() {
+      return isSignedIn() &&
+             ('email_verified' in request.auth.token) &&
+             request.auth.token.email_verified == true &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() == 'tuhinkantik@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedOwnerAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidZone(zone) {
+      return zone in ['Khowai', 'Kalyanpur', 'Teliamura'];
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'selectedZone', 'activeRole', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'displayName', 'email', 'phone', 'selectedZone',
+               'deliveryAddress', 'activeRole', 'riderOnline', 'managedRestaurantId',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 20)) &&
+             isValidZone(data.selectedZone) &&
+             (!('deliveryAddress' in data) || (data.deliveryAddress is string && data.deliveryAddress.size() <= 220)) &&
+             data.activeRole in ['CUSTOMER', 'RESTAURANT', 'RIDER', 'ADMIN'] &&
+             (!('riderOnline' in data) || data.riderOnline is bool) &&
+             (!('managedRestaurantId' in data) || (data.managedRestaurantId is string && data.managedRestaurantId.size() <= 80)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Compact validation helper to stay well under the 1,000-expression limit
+    function isValidOrder(data) {
+      return data.keys().hasOnly([
+               'customerId', 'customerName', 'customerPhone', 'deliveryAddress',
+               'customerLat', 'customerLng', 'zone', 'restaurantId', 'restaurantName',
+               'restaurantOwnerId', 'restaurantLat', 'restaurantLng', 'itemsSummary',
+               'itemCount', 'subtotalInr', 'deliveryFeeInr', 'discountInr', 'totalInr',
+               'paymentMethod', 'paymentStatus', 'paymentRef', 'status',
+               'rejectionReason', 'riderId', 'riderName', 'riderLat', 'riderLng',
+               'riderHeading', 'riderUpdatedAt', 'estimatedMinutes', 'createdAt', 'updatedAt'
+             ]) &&
+             data.customerId is string &&
+             data.customerName is string && data.customerName.size() <= 80 &&
+             data.customerPhone is string && data.customerPhone.size() <= 20 &&
+             data.deliveryAddress is string && data.deliveryAddress.size() >= 3 && data.deliveryAddress.size() <= 220 &&
+             data.customerLat is number && data.customerLng is number &&
+             isValidZone(data.zone) &&
+             data.restaurantId is string && data.restaurantId.size() <= 80 &&
+             data.restaurantName is string && data.restaurantName.size() <= 100 &&
+             data.restaurantOwnerId is string &&
+             data.restaurantLat is number && data.restaurantLng is number &&
+             data.itemsSummary is string && data.itemsSummary.size() <= 600 &&
+             data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100 &&
+             data.subtotalInr is int && data.subtotalInr >= 1 &&
+             data.deliveryFeeInr is int && data.deliveryFeeInr >= 0 &&
+             data.discountInr is int && data.discountInr >= 0 &&
+             data.totalInr is int && data.totalInr >= 1 && data.totalInr <= 100000 &&
+             data.paymentMethod in ['UPI', 'CARD', 'COD'] &&
+             data.paymentStatus in ['PAID', 'COD_PENDING', 'REFUNDED'] &&
+             data.paymentRef is string && data.paymentRef.size() <= 80 &&
+             data.status in ['PLACED', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY', 'DELIVERED', 'REJECTED'] &&
+             (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 200)) &&
+             (!('riderId' in data) || (data.riderId is string && data.riderId.size() <= 128)) &&
+             (!('riderName' in data) || (data.riderName is string && data.riderName.size() <= 80)) &&
+             (!('riderLat' in data) || (data.riderLat is number && data.riderLat >= -90 && data.riderLat <= 90)) &&
+             (!('riderLng' in data) || (data.riderLng is number && data.riderLng >= -180 && data.riderLng <= 180)) &&
+             (!('riderHeading' in data) || data.riderHeading is number) &&
+             (!('riderUpdatedAt' in data) || (data.riderUpdatedAt is timestamp && data.riderUpdatedAt <= request.time)) &&
+             data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 180 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRestaurantStatus(data) {
+      return data.keys().hasAll(['ownerId', 'restaurantId', 'zone', 'acceptingOrders', 'prepTimeMinutes', 'updatedAt']) &&
+             data.keys().hasOnly(['ownerId', 'restaurantId', 'zone', 'acceptingOrders', 'prepTimeMinutes', 'updatedAt']) &&
+             data.ownerId is string && data.ownerId.size() <= 128 &&
+             data.restaurantId is string && data.restaurantId.size() <= 80 &&
+             isValidZone(data.zone) &&
+             data.acceptingOrders is bool &&
+             data.prepTimeMinutes is int && data.prepTimeMinutes >= 5 && data.prepTimeMinutes <= 120 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Collection: /admins/{adminId} ---
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isVerifiedOwnerAdmin());
+      allow list: if isVerifiedOwnerAdmin();
+      allow create, update, delete: if isVerifiedOwnerAdmin() && isValidId(adminId);
+    }
+
+    // --- Collection: /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid == userId || isVerifiedOwnerAdmin());
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().activeRole != 'ADMIN' &&
+                       isValidUserProfile(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (incoming().activeRole != 'ADMIN' || isAdmin()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'phone', 'selectedZone',
+                         'deliveryAddress', 'activeRole', 'riderOnline',
+                         'managedRestaurantId', 'updatedAt'
+                       ]);
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- Collection: /orders/{orderId} ---
+    match /orders/{orderId} {
+      allow get: if isSignedIn() &&
+                    isValidId(orderId) &&
+                    (existing().customerId == request.auth.uid ||
+                     existing().restaurantOwnerId == request.auth.uid ||
+                     (('riderId' in existing()) && existing().riderId == request.auth.uid) ||
+                     existing().status == 'READY_FOR_PICKUP' ||
+                     isAdmin());
+
+      allow list: if isSignedIn() &&
+                     (resource.data.customerId == request.auth.uid ||
+                      resource.data.restaurantOwnerId == request.auth.uid ||
+                      resource.data.riderId == request.auth.uid ||
+                      resource.data.status == 'READY_FOR_PICKUP' ||
+                      isVerifiedOwnerAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(orderId) &&
+                       isValidOrder(incoming()) &&
+                       incoming().customerId == request.auth.uid &&
+                       incoming().status == 'PLACED' &&
+                       !('riderId' in incoming()) &&
+                       !('rejectionReason' in incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(orderId) &&
+                       isValidOrder(incoming()) &&
+                       incoming().customerId == existing().customerId &&
+                       incoming().restaurantOwnerId == existing().restaurantOwnerId &&
+                       incoming().restaurantId == existing().restaurantId &&
+                       incoming().totalInr == existing().totalInr &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Branch 1: Verified Owner Admin override
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'paymentStatus', 'rejectionReason', 'estimatedMinutes', 'updatedAt'
+                          ])) ||
+                         // Non-terminal role-based workflow transitions
+                         (existing().status != 'DELIVERED' && existing().status != 'REJECTED' && (
+                           // Branch 2: Restaurant accept/reject/prepare/ready
+                           (existing().restaurantOwnerId == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'paymentStatus', 'updatedAt']) &&
+                            ((existing().status == 'PLACED' && incoming().status in ['ACCEPTED', 'REJECTED']) ||
+                             (existing().status == 'ACCEPTED' && incoming().status == 'PREPARING') ||
+                             (existing().status == 'PREPARING' && incoming().status == 'READY_FOR_PICKUP'))) ||
+                           // Branch 3: Rider claim READY_FOR_PICKUP order
+                           (existing().status == 'READY_FOR_PICKUP' &&
+                            !('riderId' in existing()) &&
+                            incoming().riderId == request.auth.uid &&
+                            incoming().status == 'OUT_FOR_DELIVERY' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'riderId', 'riderName', 'status', 'riderLat', 'riderLng',
+                              'riderHeading', 'riderUpdatedAt', 'updatedAt'
+                            ])) ||
+                           // Branch 4: Assigned Rider live GPS update or mark delivered
+                           (('riderId' in existing()) &&
+                            existing().riderId == request.auth.uid &&
+                            existing().status == 'OUT_FOR_DELIVERY' &&
+                            ((incoming().diff(existing()).affectedKeys().hasOnly([
+                               'riderLat', 'riderLng', 'riderHeading', 'riderUpdatedAt', 'updatedAt'
+                             ])) ||
+                             (incoming().status == 'DELIVERED' &&
+                              incoming().diff(existing()).affectedKeys().hasOnly([
+                                'status', 'paymentStatus', 'riderLat', 'riderLng',
+                                'riderHeading', 'riderUpdatedAt', 'updatedAt'
+                              ])))) ||
+                           // Branch 5: Customer cancel while PLACED
+                           (existing().customerId == request.auth.uid &&
+                            existing().status == 'PLACED' &&
+                            incoming().status == 'REJECTED' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'paymentStatus', 'updatedAt']))
+                         ))
+                       );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /restaurant_status/{restaurantId} ---
+    match /restaurant_status/{restaurantId} {
+      allow get: if isSignedIn() && isValidId(restaurantId);
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isVerifiedOwnerAdmin());
+      allow create: if isSignedIn() &&
+                       isValidId(restaurantId) &&
+                       isValidRestaurantStatus(incoming()) &&
+                       (incoming().ownerId == request.auth.uid || isAdmin()) &&
+                       incoming().restaurantId == restaurantId;
+      allow update: if isSignedIn() &&
+                       isValidId(restaurantId) &&
+                       isValidRestaurantStatus(incoming()) &&
+                       (existing().ownerId == request.auth.uid || isAdmin()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().restaurantId == existing().restaurantId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'zone', 'acceptingOrders', 'prepTimeMinutes', 'updatedAt'
+                       ]);
+      allow delete: if isSignedIn() &&
+                       isValidId(restaurantId) &&
+                       (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}
