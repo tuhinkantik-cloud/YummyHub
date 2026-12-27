@@ -1,0 +1,84 @@
+name: Build YummyHub APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: Prepare debug signing keystore
+        run: |
+          if [ -s debug.keystore.base64 ]; then
+            echo "Decoding debug.keystore from debug.keystore.base64..."
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            echo "::warning::debug.keystore.base64 not found; generating a temporary debug keystore (Google Sign-In may require matching SHA-1 in Firebase)."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK filename
+        run: cp app/build/outputs/apk/debug/app-debug.apk YummyHub.apk
+
+      - name: Upload YummyHub APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YummyHub-debug-apk
+          path: YummyHub.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish direct-download Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: YummyHub APK
+          body: Direct installable Android APK for YummyHub.
+          files: YummyHub.apk
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
