@@ -106,6 +106,10 @@ data class UserProfile(
     val riderOnline: Boolean = false,
     val managedRestaurantId: String? = null,
     val riderUpiId: String? = null,
+    val restaurantUpiId: String? = null,
+    val restaurantBankAccount: String? = null,
+    val restaurantBankIfsc: String? = null,
+    val restaurantAccountHolder: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -252,4 +256,54 @@ fun formatPaiseInr(paise: Long): String {
 fun isValidUpiId(raw: String): Boolean {
     val trimmed = raw.trim()
     return trimmed.length in 5..80 && Regex("^[a-zA-Z0-9._\\-]{2,64}@[a-zA-Z0-9]{2,32}$").matches(trimmed)
+}
+
+enum class PayoutMethod(val label: String) {
+    UPI("UPI ID"),
+    BANK("Bank Account");
+
+    companion object {
+        fun fromRaw(raw: String?): PayoutMethod =
+            entries.firstOrNull { it.name == raw } ?: UPI
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RestaurantPayoutDoc(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val ownerName: String = "",
+    val restaurantId: String = "",
+    val restaurantName: String = "",
+    val payoutMethod: String = PayoutMethod.UPI.name,
+    val destination: String = "",
+    val upiId: String? = null,
+    val bankAccount: String? = null,
+    val bankIfsc: String? = null,
+    val accountHolder: String? = null,
+    val grossAmountPaise: Long = 0L,
+    val commissionPaise: Long = 0L,
+    val netAmountPaise: Long = 0L,
+    val deliveredOrdersCount: Long = 0L,
+    val status: String = PayoutStatus.PENDING.name,
+    val utrRef: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val statusEnum: PayoutStatus get() = PayoutStatus.fromRaw(status)
+    val payoutMethodEnum: PayoutMethod get() = PayoutMethod.fromRaw(payoutMethod)
+}
+
+fun restaurantOrderSalePaise(subtotalInr: Long): Long =
+    subtotalInr.coerceAtLeast(0L) * 100L
+
+fun isValidBankAccount(raw: String): Boolean {
+    val digits = raw.trim()
+    return digits.length in 9..18 && digits.all { it.isDigit() }
+}
+
+fun isValidIfsc(raw: String): Boolean {
+    val clean = raw.trim().uppercase()
+    return Regex("^[A-Z]{4}0[A-Z0-9]{6}$").matches(clean)
 }

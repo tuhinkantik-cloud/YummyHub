@@ -48,11 +48,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CatalogData
 import com.example.data.FoodOrder
 import com.example.data.OrderStatus
+import com.example.data.PayoutMethod
 import com.example.data.Restaurant
+import com.example.data.RestaurantPayoutDoc
 import com.example.data.RestaurantStatusDoc
 import com.example.data.ServiceZone
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.OrderStatusPill
+import com.example.ui.components.RestaurantWalletCard
 import com.example.ui.components.formatOrderTime
 import com.example.ui.theme.CardamomGreen
 import com.example.ui.theme.SaffronAmber
@@ -63,11 +66,29 @@ fun RestaurantPartnerScreen(
     currentUserId: String,
     managedRestaurantId: String?,
     orders: List<FoodOrder>,
+    payouts: List<RestaurantPayoutDoc>,
+    savedUpiId: String?,
+    savedAccountHolder: String?,
+    savedBankAccount: String?,
+    savedBankIfsc: String?,
     restaurantStatuses: Map<String, RestaurantStatusDoc>,
     busyOrderId: String?,
     onAdvanceOrder: (FoodOrder, OrderStatus, String?) -> Unit,
     onToggleRestaurantOpen: (Restaurant, Boolean) -> Unit,
     onLinkRestaurant: (Restaurant) -> Unit,
+    onSaveUpi: (String) -> Unit,
+    onSaveBank: (holder: String, account: String, ifsc: String) -> Unit,
+    onRequestWithdrawal: (
+        restaurantId: String,
+        restaurantName: String,
+        method: PayoutMethod,
+        upiId: String?,
+        accountHolder: String?,
+        bankAccount: String?,
+        bankIfsc: String?,
+        grossAmountPaise: Long,
+        deliveredCount: Int
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var rejectingOrder by remember { mutableStateOf<FoodOrder?>(null) }
@@ -111,6 +132,24 @@ fun RestaurantPartnerScreen(
                 PartnerStatCard("Cooking", "$kitchenCount", MaterialTheme.colorScheme.primary, Modifier.weight(1f))
                 PartnerStatCard("Sales", "₹$completedSales", CardamomGreen, Modifier.weight(1f))
             }
+        }
+
+        // Restaurant Wallet (Live Sales, Net Received, UPI/Bank Withdrawal & 2% Admin Commission)
+        item {
+            RestaurantWalletCard(
+                restaurantId = linkedRestaurant?.id ?: managedRestaurantId.orEmpty(),
+                restaurantName = linkedRestaurant?.name ?: "Partner Kitchen",
+                orders = orders,
+                payouts = payouts,
+                savedUpiId = savedUpiId,
+                savedAccountHolder = savedAccountHolder,
+                savedBankAccount = savedBankAccount,
+                savedBankIfsc = savedBankIfsc,
+                isBusy = busyOrderId == "restaurant_payout",
+                onSaveUpi = onSaveUpi,
+                onSaveBank = onSaveBank,
+                onRequestWithdrawal = onRequestWithdrawal
+            )
         }
 
         // My Linked Restaurant Card (auto-routes customer orders to this account)

@@ -121,7 +121,11 @@ class KhowaiBitesRepository(
         activeRole: AppRole? = null,
         riderOnline: Boolean? = null,
         managedRestaurantId: String? = null,
-        riderUpiId: String? = null
+        riderUpiId: String? = null,
+        restaurantUpiId: String? = null,
+        restaurantBankAccount: String? = null,
+        restaurantBankIfsc: String? = null,
+        restaurantAccountHolder: String? = null
     ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$USERS_COL/${auth.currentUser?.uid ?: "unauth"}") {
         val uid = requireUserId()
         val updates = mutableMapOf<String, Any>(
@@ -136,6 +140,10 @@ class KhowaiBitesRepository(
         if (riderOnline != null) updates["riderOnline"] = riderOnline
         if (managedRestaurantId != null) updates["managedRestaurantId"] = managedRestaurantId.take(80)
         if (riderUpiId != null) updates["riderUpiId"] = riderUpiId.trim().take(80)
+        if (restaurantUpiId != null) updates["restaurantUpiId"] = restaurantUpiId.trim().take(80)
+        if (restaurantBankAccount != null) updates["restaurantBankAccount"] = restaurantBankAccount.trim().take(24)
+        if (restaurantBankIfsc != null) updates["restaurantBankIfsc"] = restaurantBankIfsc.trim().uppercase().take(15)
+        if (restaurantAccountHolder != null) updates["restaurantAccountHolder"] = restaurantAccountHolder.trim().take(80)
 
         db.collection(USERS_COL).document(uid).update(updates).await()
     }
@@ -719,12 +727,120 @@ class KhowaiBitesRepository(
         db.collection(RIDER_PAYOUTS_COL).document(payout.id).update(updates).await()
     }
 
+    // --- Restaurant Partner Wallet & Overall 2% Admin Commission Payouts ---
+
+    fun observeRestaurantPayouts(ownerId: String): Flow<List<RestaurantPayoutDoc>> =
+        db.collection(RESTAURANT_PAYOUTS_COL)
+            .whereEqualTo("ownerId", ownerId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RestaurantPayoutDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, RESTAURANT_PAYOUTS_COL, ownerId)
+            }
+
+    fun observeAllRestaurantPayoutsForAdmin(adminUid: String): Flow<List<RestaurantPayoutDoc>> =
+        db.collection(RESTAURANT_PAYOUTS_COL)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(RestaurantPayoutDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                logAndRethrowIfPureCancel(error, OperationType.LIST, RESTAURANT_PAYOUTS_COL, adminUid)
+            }
+
+    suspend fun requestRestaurantPayout(
+        ownerName: String,
+        restaurantId: String,
+        restaurantName: String,
+        method: PayoutMethod,
+        upiId: String?,
+        accountHolder: String?,
+        bankAccount: String?,
+        bankIfsc: String?,
+        grossAmountPaise: Long,
+        deliveredOrdersCount: Int
+    ): Result<String> {
+        val payoutId = "rpay_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "$RESTAURANT_PAYOUTS_COL/$payoutId"
+        return try {
+            val uid = requireUserId()
+            require(grossAmountPaise >= 100L) { "Minimum withdrawal amount is ₹1." }
+
+            val destination: String
+            val payload = mutableMapOf<String, Any>(
+                "ownerId" to uid,
+                "ownerName" to ownerName.trim().ifBlank { "Restaurant Partner" }.take(80),
+                "restaurantId" to restaurantId.trim().take(80),
+                "restaurantName" to restaurantName.trim().ifBlank { "Partner Kitchen" }.take(100),
+                "payoutMethod" to method.name,
+                "grossAmountPaise" to grossAmountPaise,
+                "commissionPaise" to calculateAdminCommissionPaise(grossAmountPaise),
+                "netAmountPaise" to (grossAmountPaise - calculateAdminCommissionPaise(grossAmountPaise)),
+                "deliveredOrdersCount" to deliveredOrdersCount.coerceAtLeast(0).toLong(),
+                "status" to PayoutStatus.PENDING.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            if (method == PayoutMethod.UPI) {
+                val cleanUpi = upiId?.trim().orEmpty()
+                require(isValidUpiId(cleanUpi)) { "Enter a valid UPI ID (example: kitchen@okaxis)." }
+                destination = "UPI: $cleanUpi".take(140)
+                payload["upiId"] = cleanUpi.take(80)
+            } else {
+                val cleanHolder = accountHolder?.trim().orEmpty()
+                val cleanAcc = bankAccount?.trim().orEmpty()
+                val cleanIfsc = bankIfsc?.trim()?.uppercase().orEmpty()
+                require(cleanHolder.length >= 2) { "Enter the bank account holder name." }
+                require(isValidBankAccount(cleanAcc)) { "Enter a valid bank account number (9–18 digits)." }
+                require(isValidIfsc(cleanIfsc)) { "Enter a valid 11-character IFSC code (e.g. SBIN0001234)." }
+                val maskedAcc = if (cleanAcc.length > 4) "XXXX${cleanAcc.takeLast(4)}" else cleanAcc
+                destination = "A/C $maskedAcc ($cleanIfsc) • $cleanHolder".take(140)
+                payload["accountHolder"] = cleanHolder.take(80)
+                payload["bankAccount"] = cleanAcc.take(24)
+                payload["bankIfsc"] = cleanIfsc.take(15)
+            }
+            payload["destination"] = destination
+
+            db.collection(RESTAURANT_PAYOUTS_COL).document(payoutId).set(payload).await()
+            Result.success(payoutId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminUpdateRestaurantPayout(
+        payout: RestaurantPayoutDoc,
+        nextStatus: PayoutStatus,
+        utrRef: String? = null
+    ): Result<Unit> = runFirestoreWrite(OperationType.UPDATE, "$RESTAURANT_PAYOUTS_COL/${payout.id}") {
+        requireUserId()
+        require(payout.id.isNotBlank()) { "Payout ID missing." }
+        val updates = mutableMapOf<String, Any>(
+            "status" to nextStatus.name,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val cleanUtr = utrRef?.trim()?.take(80)
+        if (!cleanUtr.isNullOrBlank()) {
+            updates["utrRef"] = cleanUtr
+        }
+        db.collection(RESTAURANT_PAYOUTS_COL).document(payout.id).update(updates).await()
+    }
+
     companion object {
         const val USERS_COL = "users"
         const val ORDERS_COL = "orders"
         const val RESTAURANT_STATUS_COL = "restaurant_status"
         const val ONLINE_RIDERS_COL = "online_riders"
         const val RIDER_PAYOUTS_COL = "rider_payouts"
+        const val RESTAURANT_PAYOUTS_COL = "restaurant_payouts"
         const val OWNER_ADMIN_EMAIL = "Tuhinkantik@gmail.com"
     }
 }

@@ -66,6 +66,7 @@ import com.example.data.PaymentMethod
 import com.example.data.PaymentStatus
 import com.example.data.PayoutStatus
 import com.example.data.Restaurant
+import com.example.data.RestaurantPayoutDoc
 import com.example.data.RestaurantStatusDoc
 import com.example.data.RiderPayoutDoc
 import com.example.data.ServiceZone
@@ -86,12 +87,14 @@ fun AdminOwnerScreen(
     allOrders: List<FoodOrder>,
     allUsers: List<UserProfile>,
     allPayouts: List<RiderPayoutDoc>,
+    allRestaurantPayouts: List<RestaurantPayoutDoc>,
     restaurantStatuses: Map<String, RestaurantStatusDoc>,
     busyOrderId: String?,
     onAdminOverrideOrder: (FoodOrder, OrderStatus, String?) -> Unit,
     onAdminAllotOrder: (FoodOrder, String?, String?, String?) -> Unit,
     onAdminAssignRestaurantOwner: (Restaurant, String, String) -> Unit,
     onSettlePayout: (RiderPayoutDoc, PayoutStatus, String?) -> Unit,
+    onSettleRestaurantPayout: (RestaurantPayoutDoc, PayoutStatus, String?) -> Unit,
     onToggleRestaurantOpen: (Restaurant, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -211,13 +214,15 @@ fun AdminOwnerScreen(
             }
         }
 
-        // Admin 2% Commission Wallet & Rider UPI Payout Approvals
+        // Admin Overall 2% Commission Wallet (Restaurant + Rider) & Payout Approvals
         item {
             AdminCommissionWalletCard(
                 allOrders = allOrders,
                 allPayouts = allPayouts,
+                allRestaurantPayouts = allRestaurantPayouts,
                 busyOrderId = busyOrderId,
-                onSettlePayout = onSettlePayout
+                onSettlePayout = onSettlePayout,
+                onSettleRestaurantPayout = onSettleRestaurantPayout
             )
         }
 

@@ -51,10 +51,12 @@ import androidx.compose.ui.unit.dp
 import com.example.data.FoodOrder
 import com.example.data.OrderStatus
 import com.example.data.PayoutStatus
+import com.example.data.RestaurantPayoutDoc
 import com.example.data.RiderPayoutDoc
 import com.example.data.calculateAdminCommissionPaise
 import com.example.data.formatPaiseInr
 import com.example.data.isValidUpiId
+import com.example.data.restaurantOrderSalePaise
 import com.example.data.riderGrossOrderPayoutPaise
 import com.example.ui.theme.CardamomContainer
 import com.example.ui.theme.CardamomGreen
@@ -314,22 +316,32 @@ fun RiderWalletCard(
 fun AdminCommissionWalletCard(
     allOrders: List<FoodOrder>,
     allPayouts: List<RiderPayoutDoc>,
+    allRestaurantPayouts: List<RestaurantPayoutDoc>,
     busyOrderId: String?,
     onSettlePayout: (RiderPayoutDoc, PayoutStatus, String?) -> Unit,
+    onSettleRestaurantPayout: (RestaurantPayoutDoc, PayoutStatus, String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var settlingPayout by remember { mutableStateOf<RiderPayoutDoc?>(null) }
+    var settlingRiderPayout by remember { mutableStateOf<RiderPayoutDoc?>(null) }
+    var settlingRestaurantPayout by remember { mutableStateOf<RestaurantPayoutDoc?>(null) }
     var utrInput by remember { mutableStateOf("") }
 
-    val deliveredWithRider = allOrders.filter {
-        it.statusEnum == OrderStatus.DELIVERED && !it.riderId.isNullOrBlank()
-    }
+    val deliveredOrders = allOrders.filter { it.statusEnum == OrderStatus.DELIVERED }
+    val deliveredWithRider = deliveredOrders.filter { !it.riderId.isNullOrBlank() }
+
+    val totalFoodGrossPaise = deliveredOrders.sumOf { restaurantOrderSalePaise(it.subtotalInr) }
+    val restaurantCommissionPaise = calculateAdminCommissionPaise(totalFoodGrossPaise)
+
     val totalGrossRiderPaise = deliveredWithRider.sumOf { riderGrossOrderPayoutPaise(it.deliveryFeeInr) }
-    val autoCommissionPaise = calculateAdminCommissionPaise(totalGrossRiderPaise)
-    val settledCommissionPaise = allPayouts
-        .filter { it.statusEnum == PayoutStatus.PAID }
-        .sumOf { it.commissionPaise }
-    val pendingPayouts = allPayouts.filter { it.statusEnum == PayoutStatus.PENDING }
+    val riderCommissionPaise = calculateAdminCommissionPaise(totalGrossRiderPaise)
+
+    val overallCommissionPaise = restaurantCommissionPaise + riderCommissionPaise
+    val settledCommissionPaise =
+        allPayouts.filter { it.statusEnum == PayoutStatus.PAID }.sumOf { it.commissionPaise } +
+            allRestaurantPayouts.filter { it.statusEnum == PayoutStatus.PAID }.sumOf { it.commissionPaise }
+
+    val pendingRiderPayouts = allPayouts.filter { it.statusEnum == PayoutStatus.PENDING }
+    val pendingRestPayouts = allRestaurantPayouts.filter { it.statusEnum == PayoutStatus.PENDING }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -348,7 +360,7 @@ fun AdminCommissionWalletCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
@@ -367,14 +379,16 @@ fun AdminCommissionWalletCard(
                     Column {
                         Text("Admin Commission Wallet (2%)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "Auto-added from ${deliveredWithRider.size} rider deliveries",
+                            "Overall 2%: ${deliveredOrders.size} food • ${deliveredWithRider.size} rider txns",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
                 Text(
-                    text = formatPaiseInr(autoCommissionPaise),
+                    text = formatPaiseInr(overallCommissionPaise),
                     style = MaterialTheme.typography.titleLarge,
                     color = CardamomGreen,
                     fontWeight = FontWeight.Bold
@@ -385,99 +399,74 @@ fun AdminCommissionWalletCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                WalletMiniStat("Rider Gross", formatPaiseInr(totalGrossRiderPaise), InfoBlue, Modifier.weight(1f))
-                WalletMiniStat("2% Accrued", formatPaiseInr(autoCommissionPaise), CardamomGreen, Modifier.weight(1f))
+                WalletMiniStat("Food 2%", formatPaiseInr(restaurantCommissionPaise), InfoBlue, Modifier.weight(1f))
+                WalletMiniStat("Rider 2%", formatPaiseInr(riderCommissionPaise), CardamomGreen, Modifier.weight(1f))
                 WalletMiniStat("Settled Fee", formatPaiseInr(settledCommissionPaise), SaffronAmber, Modifier.weight(1f))
             }
 
-            if (pendingPayouts.isNotEmpty()) {
+            // Pending Restaurant Withdrawals
+            if (pendingRestPayouts.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AccountBalance, null, tint = InfoBlue, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Pending Restaurant Payouts (${pendingRestPayouts.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                pendingRestPayouts.forEach { payout ->
+                    val busy = busyOrderId == payout.id
+                    AdminPendingPayoutItem(
+                        title = "${payout.restaurantName} (${payout.ownerName})",
+                        subtitle = payout.destination,
+                        netAmountPaise = payout.netAmountPaise,
+                        commissionPaise = payout.commissionPaise,
+                        busy = busy,
+                        markPaidTag = "admin_mark_rest_paid_${payout.id}",
+                        onReject = { onSettleRestaurantPayout(payout, PayoutStatus.REJECTED, null) },
+                        onMarkPaid = {
+                            utrInput = ""
+                            settlingRestaurantPayout = payout
+                        }
+                    )
+                }
+            }
+
+            // Pending Rider UPI Payouts
+            if (pendingRiderPayouts.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Payments, null, tint = SaffronAmber, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "Pending Rider UPI Payouts (${pendingPayouts.size})",
+                        "Pending Rider UPI Payouts (${pendingRiderPayouts.size})",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                 }
-                pendingPayouts.forEach { payout ->
+                pendingRiderPayouts.forEach { payout ->
                     val busy = busyOrderId == payout.id
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(payout.riderName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        text = "UPI: ${payout.upiId}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = "Pay ${formatPaiseInr(payout.netAmountPaise)}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = CardamomGreen,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "2% Fee: ${formatPaiseInr(payout.commissionPaise)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SaffronAmber
-                                    )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { onSettlePayout(payout, PayoutStatus.REJECTED, null) },
-                                    enabled = !busy,
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Close, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Reject")
-                                }
-                                Button(
-                                    onClick = {
-                                        utrInput = ""
-                                        settlingPayout = payout
-                                    },
-                                    enabled = !busy,
-                                    colors = ButtonDefaults.buttonColors(containerColor = CardamomGreen),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("admin_mark_paid_${payout.id}")
-                                ) {
-                                    Icon(Icons.Rounded.CheckCircle, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Mark Paid")
-                                }
-                            }
+                    AdminPendingPayoutItem(
+                        title = payout.riderName,
+                        subtitle = "UPI: ${payout.upiId}",
+                        netAmountPaise = payout.netAmountPaise,
+                        commissionPaise = payout.commissionPaise,
+                        busy = busy,
+                        markPaidTag = "admin_mark_paid_${payout.id}",
+                        onReject = { onSettlePayout(payout, PayoutStatus.REJECTED, null) },
+                        onMarkPaid = {
+                            utrInput = ""
+                            settlingRiderPayout = payout
                         }
-                    }
+                    )
                 }
-            } else {
+            }
+
+            if (pendingRiderPayouts.isEmpty() && pendingRestPayouts.isEmpty()) {
                 Text(
-                    text = "No pending rider UPI payout requests right now.",
+                    text = "No pending restaurant or rider payout requests right now.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -485,46 +474,161 @@ fun AdminCommissionWalletCard(
         }
     }
 
-    val target = settlingPayout
-    if (target != null) {
-        AlertDialog(
-            onDismissRequest = { settlingPayout = null },
-            title = { Text("Confirm UPI Payout Paid") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Transfer ${formatPaiseInr(target.netAmountPaise)} to ${target.riderName} (${target.upiId}) via your UPI app, then enter UTR ref below.")
-                    Text(
-                        "2% Commission (${formatPaiseInr(target.commissionPaise)}) stays in Admin Wallet.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CardamomGreen
-                    )
-                    OutlinedTextField(
-                        value = utrInput,
-                        onValueChange = { utrInput = it.take(80) },
-                        label = { Text("UPI UTR / Reference (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSettlePayout(target, PayoutStatus.PAID, utrInput.ifBlank { null })
-                        settlingPayout = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CardamomGreen)
-                ) {
-                    Text("Confirm Paid")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { settlingPayout = null }) {
-                    Text("Cancel")
-                }
+    val riderTarget = settlingRiderPayout
+    if (riderTarget != null) {
+        ConfirmPayoutPaidDialog(
+            title = "Confirm Rider UPI Payout Paid",
+            message = "Transfer ${formatPaiseInr(riderTarget.netAmountPaise)} to ${riderTarget.riderName} (${riderTarget.upiId}) via your UPI app, then enter UTR ref below.",
+            commissionNote = "2% Commission (${formatPaiseInr(riderTarget.commissionPaise)}) stays in Admin Wallet.",
+            utrInput = utrInput,
+            onUtrChange = { utrInput = it.take(80) },
+            onDismiss = { settlingRiderPayout = null },
+            onConfirm = {
+                onSettlePayout(riderTarget, PayoutStatus.PAID, utrInput.ifBlank { null })
+                settlingRiderPayout = null
             }
         )
     }
+
+    val restTarget = settlingRestaurantPayout
+    if (restTarget != null) {
+        ConfirmPayoutPaidDialog(
+            title = "Confirm Restaurant Payout Paid",
+            message = "Transfer ${formatPaiseInr(restTarget.netAmountPaise)} to ${restTarget.restaurantName} (${restTarget.destination}) via UPI/IMPS, then enter UTR ref below.",
+            commissionNote = "2% Commission (${formatPaiseInr(restTarget.commissionPaise)}) stays in Admin Wallet.",
+            utrInput = utrInput,
+            onUtrChange = { utrInput = it.take(80) },
+            onDismiss = { settlingRestaurantPayout = null },
+            onConfirm = {
+                onSettleRestaurantPayout(restTarget, PayoutStatus.PAID, utrInput.ifBlank { null })
+                settlingRestaurantPayout = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun AdminPendingPayoutItem(
+    title: String,
+    subtitle: String,
+    netAmountPaise: Long,
+    commissionPaise: Long,
+    busy: Boolean,
+    markPaidTag: String,
+    onReject: () -> Unit,
+    onMarkPaid: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "Pay ${formatPaiseInr(netAmountPaise)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = CardamomGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "2% Fee: ${formatPaiseInr(commissionPaise)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onReject,
+                    enabled = !busy,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Reject")
+                }
+                Button(
+                    onClick = onMarkPaid,
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(containerColor = CardamomGreen),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag(markPaidTag)
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Mark Paid")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmPayoutPaidDialog(
+    title: String,
+    message: String,
+    commissionNote: String,
+    utrInput: String,
+    onUtrChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(message)
+                Text(commissionNote, style = MaterialTheme.typography.labelSmall, color = CardamomGreen)
+                OutlinedTextField(
+                    value = utrInput,
+                    onValueChange = onUtrChange,
+                    label = { Text("UPI / IMPS UTR Reference (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = CardamomGreen)
+            ) {
+                Text("Confirm Paid")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

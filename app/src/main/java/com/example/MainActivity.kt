@@ -242,7 +242,9 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
     val adminOrdersState by viewModel.adminAllOrdersState.collectAsStateWithLifecycle()
     val adminUsersState by viewModel.adminUsersState.collectAsStateWithLifecycle()
     val adminPayoutsState by viewModel.adminPayoutsState.collectAsStateWithLifecycle()
+    val adminRestaurantPayoutsState by viewModel.adminRestaurantPayoutsState.collectAsStateWithLifecycle()
     val riderPayoutsState by viewModel.riderPayoutsState.collectAsStateWithLifecycle()
+    val restaurantPayoutsState by viewModel.restaurantPayoutsState.collectAsStateWithLifecycle()
     val restaurantStatusesState by viewModel.restaurantStatusesState.collectAsStateWithLifecycle()
 
     val visibleTabs = remember(activeRole) {
@@ -269,12 +271,14 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
     val profile = (profileState as? UiState.Success)?.data
     val customerOrders = (customerOrdersState as? UiState.Success)?.data.orEmpty()
     val restaurantOrders = (restaurantOrdersState as? UiState.Success)?.data.orEmpty()
+    val restaurantPayouts = (restaurantPayoutsState as? UiState.Success)?.data.orEmpty()
     val riderAvailable = (riderAvailableState as? UiState.Success)?.data.orEmpty()
     val riderAssigned = (riderAssignedState as? UiState.Success)?.data.orEmpty()
     val riderPayouts = (riderPayoutsState as? UiState.Success)?.data.orEmpty()
     val adminOrders = (adminOrdersState as? UiState.Success)?.data.orEmpty()
     val adminUsers = (adminUsersState as? UiState.Success)?.data.orEmpty()
     val adminPayouts = (adminPayoutsState as? UiState.Success)?.data.orEmpty()
+    val adminRestaurantPayouts = (adminRestaurantPayoutsState as? UiState.Success)?.data.orEmpty()
     val restaurantStatusMap = ((restaurantStatusesState as? UiState.Success)?.data.orEmpty())
         .associateBy { it.restaurantId }
 
@@ -537,11 +541,19 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             currentUserId = viewModel.currentUserId,
                             managedRestaurantId = profile?.managedRestaurantId,
                             orders = restaurantOrders,
+                            payouts = restaurantPayouts,
+                            savedUpiId = profile?.restaurantUpiId,
+                            savedAccountHolder = profile?.restaurantAccountHolder,
+                            savedBankAccount = profile?.restaurantBankAccount,
+                            savedBankIfsc = profile?.restaurantBankIfsc,
                             restaurantStatuses = restaurantStatusMap,
                             busyOrderId = busyOrderId,
                             onAdvanceOrder = viewModel::restaurantAdvanceOrder,
                             onToggleRestaurantOpen = viewModel::toggleRestaurantOpen,
-                            onLinkRestaurant = viewModel::claimRestaurantForPartner
+                            onLinkRestaurant = viewModel::claimRestaurantForPartner,
+                            onSaveUpi = viewModel::saveRestaurantUpi,
+                            onSaveBank = viewModel::saveRestaurantBank,
+                            onRequestWithdrawal = viewModel::requestRestaurantWithdrawal
                         )
                         MainTab.RIDER -> RiderDeliveryScreen(
                             selectedZone = selectedZone,
@@ -568,12 +580,14 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             allOrders = adminOrders,
                             allUsers = adminUsers,
                             allPayouts = adminPayouts,
+                            allRestaurantPayouts = adminRestaurantPayouts,
                             restaurantStatuses = restaurantStatusMap,
                             busyOrderId = busyOrderId,
                             onAdminOverrideOrder = viewModel::adminOverrideOrder,
                             onAdminAllotOrder = viewModel::adminAllotOrder,
                             onAdminAssignRestaurantOwner = viewModel::adminAssignRestaurantOwner,
                             onSettlePayout = viewModel::adminSettlePayout,
+                            onSettleRestaurantPayout = viewModel::adminSettleRestaurantPayout,
                             onToggleRestaurantOpen = viewModel::toggleRestaurantOpen
                         )
                     }

@@ -47,7 +47,8 @@ service cloud.firestore {
              data.keys().hasOnly([
                'userId', 'displayName', 'email', 'phone', 'selectedZone',
                'deliveryAddress', 'activeRole', 'riderOnline', 'managedRestaurantId',
-               'riderUpiId', 'createdAt', 'updatedAt'
+               'riderUpiId', 'restaurantUpiId', 'restaurantBankAccount',
+               'restaurantBankIfsc', 'restaurantAccountHolder', 'createdAt', 'updatedAt'
              ]) &&
              data.userId is string && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
@@ -59,6 +60,10 @@ service cloud.firestore {
              (!('riderOnline' in data) || data.riderOnline is bool) &&
              (!('managedRestaurantId' in data) || (data.managedRestaurantId is string && data.managedRestaurantId.size() <= 80)) &&
              (!('riderUpiId' in data) || (data.riderUpiId is string && data.riderUpiId.size() <= 80)) &&
+             (!('restaurantUpiId' in data) || (data.restaurantUpiId is string && data.restaurantUpiId.size() <= 80)) &&
+             (!('restaurantBankAccount' in data) || (data.restaurantBankAccount is string && data.restaurantBankAccount.size() <= 24)) &&
+             (!('restaurantBankIfsc' in data) || (data.restaurantBankIfsc is string && data.restaurantBankIfsc.size() <= 15)) &&
+             (!('restaurantAccountHolder' in data) || (data.restaurantAccountHolder is string && data.restaurantAccountHolder.size() <= 80)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -151,6 +156,40 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidRestaurantPayout(data) {
+      return data.keys().hasAll([
+               'ownerId', 'ownerName', 'restaurantId', 'restaurantName',
+               'payoutMethod', 'destination', 'grossAmountPaise',
+               'commissionPaise', 'netAmountPaise', 'deliveredOrdersCount',
+               'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'ownerName', 'restaurantId', 'restaurantName',
+               'payoutMethod', 'destination', 'upiId', 'bankAccount',
+               'bankIfsc', 'accountHolder', 'grossAmountPaise',
+               'commissionPaise', 'netAmountPaise', 'deliveredOrdersCount',
+               'status', 'utrRef', 'createdAt', 'updatedAt'
+             ]) &&
+             data.ownerId is string && data.ownerId.size() <= 128 &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+             data.restaurantId is string && data.restaurantId.size() <= 80 &&
+             data.restaurantName is string && data.restaurantName.size() <= 100 &&
+             data.payoutMethod in ['UPI', 'BANK'] &&
+             data.destination is string && data.destination.size() >= 5 && data.destination.size() <= 140 &&
+             (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 80)) &&
+             (!('bankAccount' in data) || (data.bankAccount is string && data.bankAccount.size() <= 24)) &&
+             (!('bankIfsc' in data) || (data.bankIfsc is string && data.bankIfsc.size() <= 15)) &&
+             (!('accountHolder' in data) || (data.accountHolder is string && data.accountHolder.size() <= 80)) &&
+             data.grossAmountPaise is int && data.grossAmountPaise >= 100 && data.grossAmountPaise <= 100000000 &&
+             data.commissionPaise is int && data.commissionPaise == math.floor((data.grossAmountPaise * 2) / 100) &&
+             data.netAmountPaise is int && data.netAmountPaise == data.grossAmountPaise - data.commissionPaise &&
+             data.deliveredOrdersCount is int && data.deliveredOrdersCount >= 0 &&
+             data.status in ['PENDING', 'PAID', 'REJECTED'] &&
+             (!('utrRef' in data) || (data.utrRef is string && data.utrRef.size() <= 80)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- Collection: /admins/{adminId} ---
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isVerifiedOwnerAdmin());
@@ -178,7 +217,9 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'displayName', 'email', 'phone', 'selectedZone',
                          'deliveryAddress', 'activeRole', 'riderOnline',
-                         'managedRestaurantId', 'riderUpiId', 'updatedAt'
+                         'managedRestaurantId', 'riderUpiId',
+                         'restaurantUpiId', 'restaurantBankAccount',
+                         'restaurantBankIfsc', 'restaurantAccountHolder', 'updatedAt'
                        ]);
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
@@ -328,6 +369,34 @@ service cloud.firestore {
                        incoming().commissionPaise == existing().commissionPaise &&
                        incoming().netAmountPaise == existing().netAmountPaise &&
                        incoming().upiId == existing().upiId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'utrRef', 'updatedAt'
+                       ]);
+      allow delete: if false;
+    }
+
+    // --- Collection: /restaurant_payouts/{payoutId} (UPI / Bank withdrawal requests & 2% admin commission ledger) ---
+    match /restaurant_payouts/{payoutId} {
+      allow get: if isSignedIn() &&
+                    isValidId(payoutId) &&
+                    (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+                     (resource.data.ownerId == request.auth.uid || isVerifiedOwnerAdmin());
+      allow create: if isSignedIn() &&
+                       isValidId(payoutId) &&
+                       isValidRestaurantPayout(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       !('utrRef' in incoming());
+      allow update: if isAdmin() &&
+                       isValidId(payoutId) &&
+                       isValidRestaurantPayout(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().grossAmountPaise == existing().grossAmountPaise &&
+                       incoming().commissionPaise == existing().commissionPaise &&
+                       incoming().netAmountPaise == existing().netAmountPaise &&
+                       incoming().destination == existing().destination &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'status', 'utrRef', 'updatedAt'

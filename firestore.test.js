@@ -653,6 +653,84 @@ test("Rider Wallet payouts enforce 2% admin commission, owner isolation, and adm
   );
 });
 
+test("Restaurant Wallet payouts support UPI and Bank, enforce 2% admin commission, and restrict settlement to Admin", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const strangerDb = testEnv.authenticatedContext(STRANGER_UID).firestore();
+  const verifiedAdminDb = testEnv
+    .authenticatedContext("admin_uid", {
+      email: "Tuhinkantik@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Tampered 1% commission must fail
+  await assertFails(
+    ownerDb.collection("restaurant_payouts").doc("rpay_bad_comm").set({
+      ownerId: OWNER_UID,
+      ownerName: "Royal Handi Owner",
+      restaurantId: "rest_khowai_royal",
+      restaurantName: "Royal Handi Khowai",
+      payoutMethod: "UPI",
+      destination: "royalhandi@okaxis",
+      upiId: "royalhandi@okaxis",
+      grossAmountPaise: 50000,
+      commissionPaise: 500,
+      netAmountPaise: 49500,
+      deliveredOrdersCount: 4,
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid Bank withdrawal request (₹500 gross -> ₹10 admin 2% -> ₹490 net)
+  await assertSucceeds(
+    ownerDb.collection("restaurant_payouts").doc("rpay_bank_1").set({
+      ownerId: OWNER_UID,
+      ownerName: "Royal Handi Owner",
+      restaurantId: "rest_khowai_royal",
+      restaurantName: "Royal Handi Khowai",
+      payoutMethod: "BANK",
+      destination: "Royal Handi • A/C 38291044551 • SBIN0001234",
+      bankAccount: "38291044551",
+      bankIfsc: "SBIN0001234",
+      accountHolder: "Royal Handi",
+      grossAmountPaise: 50000,
+      commissionPaise: 1000,
+      netAmountPaise: 49000,
+      deliveredOrdersCount: 4,
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Owner can list their own payouts; stranger cannot read or settle
+  await assertSucceeds(
+    ownerDb.collection("restaurant_payouts").where("ownerId", "==", OWNER_UID).get()
+  );
+  await assertFails(strangerDb.collection("restaurant_payouts").doc("rpay_bank_1").get());
+  await assertFails(
+    ownerDb.collection("restaurant_payouts").doc("rpay_bank_1").update({
+      status: "PAID",
+      utrRef: "SELF",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Admin can list all restaurant payouts and mark PAID with UTR reference
+  await assertSucceeds(verifiedAdminDb.collection("restaurant_payouts").get());
+  await assertSucceeds(
+    verifiedAdminDb.collection("restaurant_payouts").doc("rpay_bank_1").update({
+      status: "PAID",
+      utrRef: "IMPS992817263",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
+
 
 
 

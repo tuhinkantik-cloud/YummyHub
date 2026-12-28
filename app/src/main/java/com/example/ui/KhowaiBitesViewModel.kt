@@ -11,14 +11,19 @@ import com.example.data.KhowaiBitesRepository
 import com.example.data.MenuItem
 import com.example.data.OrderStatus
 import com.example.data.PaymentMethod
+import com.example.data.PayoutMethod
 import com.example.data.PayoutStatus
 import com.example.data.Restaurant
+import com.example.data.RestaurantPayoutDoc
 import com.example.data.RestaurantStatusDoc
 import com.example.data.RiderPayoutDoc
 import com.example.data.ServiceZone
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.data.calculateAdminCommissionPaise
 import com.example.data.formatPaiseInr
+import com.example.data.isValidBankAccount
+import com.example.data.isValidIfsc
 import com.example.data.isValidUpiId
 import com.example.data.unwrapFirestoreError
 import kotlinx.coroutines.CancellationException
@@ -274,6 +279,29 @@ class KhowaiBitesViewModel(
                     val root = unwrapFirestoreError(error) ?: throw error
                     Log.w(TAG, "Admin payouts stream error", root)
                     emit(UiState.Error(root.message ?: "Unable to load rider payouts"))
+                }
+        } else {
+            flowOf(UiState.Success(emptyList()))
+        }).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val restaurantPayoutsState: StateFlow<UiState<List<RestaurantPayoutDoc>>> =
+        repository.observeRestaurantPayouts(currentUserId)
+            .map<List<RestaurantPayoutDoc>, UiState<List<RestaurantPayoutDoc>>> { UiState.Success(it) }
+            .catch { error ->
+                val root = unwrapFirestoreError(error) ?: throw error
+                Log.w(TAG, "Restaurant payouts stream error", root)
+                emit(UiState.Error(root.message ?: "Failed to load restaurant withdrawals"))
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val adminRestaurantPayoutsState: StateFlow<UiState<List<RestaurantPayoutDoc>>> =
+        (if (isOwnerAdmin) {
+            repository.observeAllRestaurantPayoutsForAdmin(currentUserId)
+                .map<List<RestaurantPayoutDoc>, UiState<List<RestaurantPayoutDoc>>> { UiState.Success(it) }
+                .catch { error ->
+                    val root = unwrapFirestoreError(error) ?: throw error
+                    Log.w(TAG, "Admin restaurant payouts stream error", root)
+                    emit(UiState.Error(root.message ?: "Unable to load restaurant payouts"))
                 }
         } else {
             flowOf(UiState.Success(emptyList()))
@@ -788,6 +816,139 @@ class KhowaiBitesViewModel(
                     "Marked Paid: ${formatPaiseInr(payout.netAmountPaise)} to ${payout.upiId}"
                 } else {
                     "Payout rejected — balance restored to rider wallet"
+                }
+                _events.tryEmit(AppEvent.Toast(msg))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Payout update failed", true))
+            }
+        }
+    }
+
+    fun saveRestaurantUpi(upiId: String) {
+        val clean = upiId.trim()
+        if (!isValidUpiId(clean)) {
+            _events.tryEmit(AppEvent.Toast("Enter a valid UPI ID (e.g. kitchen@okaxis)", true))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.updateUserPreferences(restaurantUpiId = clean)
+            result.onSuccess {
+                _events.tryEmit(AppEvent.Toast("Restaurant UPI ID saved for withdrawals"))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Could not save UPI ID", true))
+            }
+        }
+    }
+
+    fun saveRestaurantBank(holder: String, account: String, ifsc: String) {
+        val cleanHolder = holder.trim()
+        val cleanAcc = account.trim()
+        val cleanIfsc = ifsc.trim().uppercase()
+        if (cleanHolder.length < 2) {
+            _events.tryEmit(AppEvent.Toast("Enter account holder name", true))
+            return
+        }
+        if (!isValidBankAccount(cleanAcc)) {
+            _events.tryEmit(AppEvent.Toast("Enter a valid bank account number (9–18 digits)", true))
+            return
+        }
+        if (!isValidIfsc(cleanIfsc)) {
+            _events.tryEmit(AppEvent.Toast("Enter a valid IFSC code (e.g. SBIN0001234)", true))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.updateUserPreferences(
+                restaurantAccountHolder = cleanHolder,
+                restaurantBankAccount = cleanAcc,
+                restaurantBankIfsc = cleanIfsc
+            )
+            result.onSuccess {
+                _events.tryEmit(AppEvent.Toast("Bank account saved for withdrawals"))
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Could not save bank details", true))
+            }
+        }
+    }
+
+    fun requestRestaurantWithdrawal(
+        restaurantId: String,
+        restaurantName: String,
+        method: PayoutMethod,
+        upiId: String?,
+        accountHolder: String?,
+        bankAccount: String?,
+        bankIfsc: String?,
+        grossAmountPaise: Long,
+        deliveredCount: Int
+    ) {
+        if (grossAmountPaise < 100L) {
+            _events.tryEmit(AppEvent.Toast("Minimum withdrawal is ₹1", true))
+            return
+        }
+        if (method == PayoutMethod.UPI && !isValidUpiId(upiId.orEmpty())) {
+            _events.tryEmit(AppEvent.Toast("Please enter a valid UPI ID", true))
+            return
+        }
+        if (method == PayoutMethod.BANK) {
+            if (accountHolder.orEmpty().trim().length < 2 ||
+                !isValidBankAccount(bankAccount.orEmpty()) ||
+                !isValidIfsc(bankIfsc.orEmpty())
+            ) {
+                _events.tryEmit(AppEvent.Toast("Please check account holder, account number & IFSC", true))
+                return
+            }
+        }
+        viewModelScope.launch {
+            _busyOrderId.value = "restaurant_payout"
+            if (method == PayoutMethod.UPI) {
+                repository.updateUserPreferences(restaurantUpiId = upiId!!.trim())
+            } else {
+                repository.updateUserPreferences(
+                    restaurantAccountHolder = accountHolder!!.trim(),
+                    restaurantBankAccount = bankAccount!!.trim(),
+                    restaurantBankIfsc = bankIfsc!!.trim().uppercase()
+                )
+            }
+            val result = repository.requestRestaurantPayout(
+                ownerName = userDisplayName.ifBlank { "Restaurant Partner" },
+                restaurantId = restaurantId,
+                restaurantName = restaurantName,
+                method = method,
+                upiId = upiId,
+                accountHolder = accountHolder,
+                bankAccount = bankAccount,
+                bankIfsc = bankIfsc,
+                grossAmountPaise = grossAmountPaise,
+                deliveredOrdersCount = deliveredCount
+            )
+            _busyOrderId.value = null
+            result.onSuccess {
+                val comm = calculateAdminCommissionPaise(grossAmountPaise)
+                val net = grossAmountPaise - comm
+                val targetLabel = if (method == PayoutMethod.UPI) upiId!!.trim() else "Bank A/C ****${bankAccount!!.trim().takeLast(4)}"
+                _events.tryEmit(
+                    AppEvent.Toast("Withdrawal requested: ${formatPaiseInr(net)} net → $targetLabel (2% ${formatPaiseInr(comm)} → Admin wallet)")
+                )
+            }.onFailure { err ->
+                _events.tryEmit(AppEvent.Toast(err.localizedMessage ?: "Withdrawal request failed", true))
+            }
+        }
+    }
+
+    fun adminSettleRestaurantPayout(
+        payout: RestaurantPayoutDoc,
+        nextStatus: PayoutStatus,
+        utrRef: String? = null
+    ) {
+        viewModelScope.launch {
+            _busyOrderId.value = payout.id
+            val result = repository.adminUpdateRestaurantPayout(payout, nextStatus, utrRef)
+            _busyOrderId.value = null
+            result.onSuccess {
+                val msg = if (nextStatus == PayoutStatus.PAID) {
+                    "Restaurant Payout Paid: ${formatPaiseInr(payout.netAmountPaise)} → ${payout.restaurantName}"
+                } else {
+                    "Withdrawal rejected — balance restored to restaurant wallet"
                 }
                 _events.tryEmit(AppEvent.Toast(msg))
             }.onFailure { err ->
