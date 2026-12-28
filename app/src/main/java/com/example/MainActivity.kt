@@ -26,8 +26,10 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeliveryDining
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +86,7 @@ import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.RestaurantDetailScreen
 import com.example.ui.screens.RestaurantPartnerScreen
 import com.example.ui.screens.RiderDeliveryScreen
+import com.example.ui.screens.RoleSelectionScreen
 import com.example.ui.theme.KhowaiBitesTheme
 import com.example.util.DeliveryNotificationHelper
 import com.example.util.configureAppCheck
@@ -142,11 +145,36 @@ private fun AppRoot() {
     }
 
     val user = currentUser
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val rootScope = rememberCoroutineScope()
+
     if (user == null) {
         AuthScreen(
             onAuthSuccess = { chosenRole ->
                 selectedPortalRole = chosenRole
                 currentUser = Firebase.auth.currentUser
+            }
+        )
+    } else if (selectedPortalRole == null) {
+        val isVerifiedOwner = user.isEmailVerified &&
+            user.email.equals(KhowaiBitesRepository.OWNER_ADMIN_EMAIL, ignoreCase = true)
+        val displayName = user.displayName?.takeIf { it.isNotBlank() }
+            ?: user.email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+            ?: user.phoneNumber?.takeIf { it.isNotBlank() }
+            ?: "YummyHub User"
+        val contactLabel = user.email?.takeIf { it.isNotBlank() }
+            ?: user.phoneNumber?.takeIf { it.isNotBlank() }
+            ?: "Signed in"
+        RoleSelectionScreen(
+            displayName = displayName,
+            contactLabel = contactLabel,
+            isOwnerAdmin = isVerifiedOwner,
+            onSelectRole = { role ->
+                selectedPortalRole = role
+            },
+            onLogout = {
+                selectedPortalRole = null
+                signOutUser(credentialManager, rootScope)
             }
         )
     } else {
@@ -172,7 +200,23 @@ private fun AppRoot() {
                     }
                 }
             )
-            MainAuthenticatedShell(viewModel = viewModel)
+            MainAuthenticatedShell(
+                viewModel = viewModel,
+                onSwitchPortal = {
+                    viewModel.stopSimulatedRoute()
+                    viewModel.goOfflineBeforeSignOut {
+                        selectedPortalRole = null
+                    }
+                },
+                onOpenAdmin = {
+                    if (viewModel.isOwnerAdmin) {
+                        viewModel.stopSimulatedRoute()
+                        viewModel.goOfflineBeforeSignOut {
+                            selectedPortalRole = AppRole.ADMIN
+                        }
+                    }
+                }
+            )
         }
     }
 }
@@ -216,7 +260,11 @@ private fun FirebaseConfigMissingScreen() {
 }
 
 @Composable
-private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
+private fun MainAuthenticatedShell(
+    viewModel: KhowaiBitesViewModel,
+    onSwitchPortal: () -> Unit,
+    onOpenAdmin: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -434,6 +482,29 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (viewModel.isOwnerAdmin && activeRole != AppRole.ADMIN) {
+                                IconButton(
+                                    onClick = onOpenAdmin,
+                                    modifier = Modifier.testTag("top_bar_hidden_admin_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = "Open Admin Control Tower",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onSwitchPortal,
+                                modifier = Modifier.testTag("top_bar_switch_role_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SwapHoriz,
+                                    contentDescription = "Switch role",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             IconButton(
                                 onClick = { showAiAssistant = true },
                                 modifier = Modifier.testTag("top_bar_ai_assistant_button")
@@ -455,7 +526,7 @@ private fun MainAuthenticatedShell(viewModel: KhowaiBitesViewModel) {
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                    contentDescription = "Logout and switch portal",
+                                    contentDescription = "Logout",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }

@@ -27,20 +27,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeliveryDining
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -77,13 +78,16 @@ import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.normalizeIndianPhoneNumber
 import com.example.auth.onGoogleSignInClicked
+import com.example.auth.signOutUser
 import com.example.auth.startPhoneNumberVerification
 import com.example.auth.verifyPhoneOtpCode
 import com.example.data.AppRole
 import com.example.data.KhowaiBitesRepository.Companion.OWNER_ADMIN_EMAIL
 import com.example.ui.components.AiAssistantBottomSheet
 import com.example.ui.components.LoginHelpBottomSheet
+import com.google.firebase.Firebase
 import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 
 @Composable
@@ -96,8 +100,9 @@ fun AuthScreen(
 
     var isGoogleLoading by remember { mutableStateOf(false) }
     var isPhoneLoading by remember { mutableStateOf(false) }
+    var isAdminLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var selectedPortal by remember { mutableStateOf(AppRole.CUSTOMER) }
+    var adminError by remember { mutableStateOf<String?>(null) }
 
     // Phone OTP state
     var phoneInput by remember { mutableStateOf("") }
@@ -108,10 +113,10 @@ fun AuthScreen(
     var resendSecondsLeft by remember { mutableIntStateOf(0) }
     var showHelpSheet by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
+    var showAdminDialog by remember { mutableStateOf(false) }
 
-    val anyLoading = isGoogleLoading || isPhoneLoading
+    val anyLoading = isGoogleLoading || isPhoneLoading || isAdminLoading
     val isOtpStep = verificationId != null
-    val isAdminPortal = selectedPortal == AppRole.ADMIN
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -157,7 +162,7 @@ fun AuthScreen(
             },
             onAutoVerified = {
                 isPhoneLoading = false
-                onAuthSuccess(selectedPortal)
+                onAuthSuccess(null)
             },
             onError = { msg ->
                 isPhoneLoading = false
@@ -176,11 +181,44 @@ fun AuthScreen(
             scope = scope,
             onAuthSuccess = {
                 isPhoneLoading = false
-                onAuthSuccess(selectedPortal)
+                onAuthSuccess(null)
             },
             onAuthError = { msg ->
                 isPhoneLoading = false
                 errorMessage = msg
+            }
+        )
+    }
+
+    fun triggerAdminGoogleSignIn() {
+        adminError = null
+        isAdminLoading = true
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            scope = scope,
+            onAuthSuccess = {
+                val user = Firebase.auth.currentUser
+                val isAuthorized = user != null &&
+                    user.isEmailVerified &&
+                    user.email.equals(OWNER_ADMIN_EMAIL, ignoreCase = true)
+                if (isAuthorized) {
+                    isAdminLoading = false
+                    showAdminDialog = false
+                    onAuthSuccess(AppRole.ADMIN)
+                } else {
+                    signOutUser(credentialManager, scope) {
+                        isAdminLoading = false
+                        adminError = "Access denied. Only the verified Admin ID can open Admin Panel."
+                    }
+                }
+            },
+            onAuthError = { msg ->
+                isAdminLoading = false
+                adminError = msg
+            },
+            onAuthCancelled = {
+                isAdminLoading = false
             }
         )
     }
@@ -223,14 +261,14 @@ fun AuthScreen(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = 0.25f),
+                                    Color.Black.copy(alpha = 0.28f),
                                     Color.Black.copy(alpha = 0.1f),
                                     MaterialTheme.colorScheme.background
                                 )
                             )
                         )
                 )
-                // Service Town Pill at top
+                // Service Town Pill at top-left
                 Surface(
                     color = Color.Black.copy(alpha = 0.62f),
                     shape = RoundedCornerShape(50),
@@ -257,33 +295,57 @@ fun AuthScreen(
                     }
                 }
 
-                // Help & Support Pill Button at top-right (min 48.dp touch target)
-                Surface(
-                    onClick = { showHelpSheet = true },
-                    color = Color.Black.copy(alpha = 0.62f),
-                    shape = RoundedCornerShape(50),
+                // Top-right Controls: Help + discreet hidden Admin lock icon
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .height(48.dp)
-                        .testTag("auth_help_button")
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        onClick = { showHelpSheet = true },
+                        color = Color.Black.copy(alpha = 0.62f),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("auth_help_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                                contentDescription = "Help and support for login problems",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Help",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                    // Discreet Admin-only entry icon tucked quietly in the top-right corner
+                    IconButton(
+                        onClick = {
+                            adminError = null
+                            showAdminDialog = true
+                        },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.30f))
+                            .testTag("hidden_admin_login_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
-                            contentDescription = "Help and support for login problems",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Help",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Admin login",
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -326,101 +388,13 @@ fun AuthScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = when (selectedPortal) {
-                        AppRole.CUSTOMER -> "Sign in as Customer to order fresh local food."
-                        AppRole.RESTAURANT -> "Restaurant Partner login — receive & manage kitchen orders."
-                        AppRole.RIDER -> "Delivery Partner login — pick up & deliver allotted orders."
-                        AppRole.ADMIN -> "Owner Admin login — monitor & allot orders across all towns."
-                    },
+                    text = "Login with Phone OTP or Gmail ID. Choose Customer, Restaurant, or Rider after sign-in.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
 
                 Spacer(Modifier.height(16.dp))
-
-                // Separate Portal Selector
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Select Login Portal",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PortalSelectorTile(
-                                label = "Customer",
-                                icon = Icons.Rounded.Person,
-                                selected = selectedPortal == AppRole.CUSTOMER,
-                                onClick = {
-                                    selectedPortal = AppRole.CUSTOMER
-                                    errorMessage = null
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("portal_customer")
-                            )
-                            PortalSelectorTile(
-                                label = "Restaurant",
-                                icon = Icons.Rounded.Storefront,
-                                selected = selectedPortal == AppRole.RESTAURANT,
-                                onClick = {
-                                    selectedPortal = AppRole.RESTAURANT
-                                    errorMessage = null
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("portal_restaurant")
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PortalSelectorTile(
-                                label = "Rider",
-                                icon = Icons.Rounded.DeliveryDining,
-                                selected = selectedPortal == AppRole.RIDER,
-                                onClick = {
-                                    selectedPortal = AppRole.RIDER
-                                    errorMessage = null
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("portal_rider")
-                            )
-                            PortalSelectorTile(
-                                label = "Admin",
-                                icon = Icons.Rounded.AdminPanelSettings,
-                                selected = selectedPortal == AppRole.ADMIN,
-                                onClick = {
-                                    selectedPortal = AppRole.ADMIN
-                                    verificationId = null
-                                    otpInput = ""
-                                    errorMessage = null
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("portal_admin")
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
 
                 // Feature highlights
                 Row(
@@ -464,7 +438,7 @@ fun AuthScreen(
                     }
                 }
 
-                // Dual Sign-In Card: Phone OTP + Google Email
+                // Direct Login Card: Phone OTP + Gmail / Google ID
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -478,233 +452,200 @@ fun AuthScreen(
                             .padding(18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (!isAdminPortal) {
-                            AnimatedContent(
-                                targetState = isOtpStep,
-                                label = "phone_auth_step"
-                            ) { showOtpInput ->
-                                if (!showOtpInput) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        Text(
-                                            text = when (selectedPortal) {
-                                                AppRole.RESTAURANT -> "Restaurant Partner OTP Login"
-                                                AppRole.RIDER -> "Delivery Rider OTP Login"
-                                                else -> "Login with Phone OTP"
-                                            },
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Spacer(Modifier.height(10.dp))
-                                        OutlinedTextField(
-                                            value = phoneInput,
-                                            onValueChange = { next ->
-                                                val filtered = next.filter { it.isDigit() || it == '+' }.take(13)
-                                                phoneInput = filtered
-                                                if (errorMessage != null) errorMessage = null
-                                            },
-                                            label = { Text("Mobile number") },
-                                            placeholder = { Text("10-digit number") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PhoneAndroid,
-                                                    contentDescription = null
-                                                )
-                                            },
-                                            prefix = {
-                                                if (!phoneInput.startsWith("+")) {
-                                                    Text("+91 ", fontWeight = FontWeight.SemiBold)
-                                                }
-                                            },
-                                            singleLine = true,
-                                            enabled = !anyLoading,
-                                            keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.Phone,
-                                                imeAction = ImeAction.Done
-                                            ),
-                                            keyboardActions = KeyboardActions(
-                                                onDone = { triggerSendOtp(isResend = false) }
-                                            ),
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("phone_number_input")
-                                        )
-                                        Spacer(Modifier.height(12.dp))
-                                        Button(
-                                            onClick = { triggerSendOtp(isResend = false) },
-                                            enabled = !anyLoading && phoneInput.isNotBlank(),
-                                            shape = RoundedCornerShape(14.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(52.dp)
-                                                .testTag("send_otp_button")
-                                        ) {
-                                            if (isPhoneLoading) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(20.dp),
-                                                    color = MaterialTheme.colorScheme.onPrimary,
-                                                    strokeWidth = 2.5.dp
-                                                )
-                                                Spacer(Modifier.width(10.dp))
-                                                Text("Sending OTP...", style = MaterialTheme.typography.labelLarge)
-                                            } else {
-                                                Text("Send OTP", style = MaterialTheme.typography.labelLarge)
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Enter 6-digit OTP",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                                Text(
-                                                    text = "Sent to ${verifiedPhoneDisplay ?: phoneInput}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            TextButton(
-                                                onClick = {
-                                                    verificationId = null
-                                                    otpInput = ""
-                                                    errorMessage = null
-                                                },
-                                                enabled = !anyLoading,
-                                                modifier = Modifier.testTag("change_phone_button")
-                                            ) {
-                                                Text("Change")
-                                            }
-                                        }
-                                        Spacer(Modifier.height(8.dp))
-                                        OutlinedTextField(
-                                            value = otpInput,
-                                            onValueChange = { next ->
-                                                otpInput = next.filter { it.isDigit() }.take(6)
-                                                if (errorMessage != null) errorMessage = null
-                                            },
-                                            label = { Text("OTP Code") },
-                                            placeholder = { Text("6-digit SMS code") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Sms,
-                                                    contentDescription = null
-                                                )
-                                            },
-                                            singleLine = true,
-                                            enabled = !anyLoading,
-                                            keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.NumberPassword,
-                                                imeAction = ImeAction.Done
-                                            ),
-                                            keyboardActions = KeyboardActions(
-                                                onDone = { triggerVerifyOtp() }
-                                            ),
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("otp_code_input")
-                                        )
-                                        Spacer(Modifier.height(12.dp))
-                                        Button(
-                                            onClick = { triggerVerifyOtp() },
-                                            enabled = !anyLoading && otpInput.length == 6,
-                                            shape = RoundedCornerShape(14.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(52.dp)
-                                                .testTag("verify_otp_button")
-                                        ) {
-                                            if (isPhoneLoading) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(20.dp),
-                                                    color = MaterialTheme.colorScheme.onPrimary,
-                                                    strokeWidth = 2.5.dp
-                                                )
-                                                Spacer(Modifier.width(10.dp))
-                                                Text("Verifying...", style = MaterialTheme.typography.labelLarge)
-                                            } else {
-                                                Text("Verify & Login", style = MaterialTheme.typography.labelLarge)
-                                            }
-                                        }
-                                        Spacer(Modifier.height(4.dp))
-                                        TextButton(
-                                            onClick = { triggerSendOtp(isResend = true) },
-                                            enabled = !anyLoading && resendSecondsLeft == 0,
-                                            modifier = Modifier
-                                                .align(Alignment.End)
-                                                .testTag("resend_otp_button")
-                                        ) {
-                                            Text(
-                                                if (resendSecondsLeft > 0) "Resend OTP in ${resendSecondsLeft}s"
-                                                else "Resend OTP"
+                        AnimatedContent(
+                            targetState = isOtpStep,
+                            label = "phone_auth_step"
+                        ) { showOtpInput ->
+                            if (!showOtpInput) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "Login with Phone Number",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedTextField(
+                                        value = phoneInput,
+                                        onValueChange = { next ->
+                                            val filtered = next.filter { it.isDigit() || it == '+' }.take(13)
+                                            phoneInput = filtered
+                                            if (errorMessage != null) errorMessage = null
+                                        },
+                                        label = { Text("Mobile number") },
+                                        placeholder = { Text("10-digit number") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PhoneAndroid,
+                                                contentDescription = null
                                             )
+                                        },
+                                        prefix = {
+                                            if (!phoneInput.startsWith("+")) {
+                                                Text("+91 ", fontWeight = FontWeight.SemiBold)
+                                            }
+                                        },
+                                        singleLine = true,
+                                        enabled = !anyLoading,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Phone,
+                                            imeAction = ImeAction.Done
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onDone = { triggerSendOtp(isResend = false) }
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("phone_number_input")
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(
+                                        onClick = { triggerSendOtp(isResend = false) },
+                                        enabled = !anyLoading && phoneInput.isNotBlank(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp)
+                                            .testTag("send_otp_button")
+                                    ) {
+                                        if (isPhoneLoading) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                strokeWidth = 2.5.dp
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Text("Sending OTP...", style = MaterialTheme.typography.labelLarge)
+                                        } else {
+                                            Text("Send OTP", style = MaterialTheme.typography.labelLarge)
                                         }
                                     }
                                 }
-                            }
-
-                            // OR Divider
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                HorizontalDivider(modifier = Modifier.weight(1f))
-                                Text(
-                                    text = "OR",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp)
-                                )
-                                HorizontalDivider(modifier = Modifier.weight(1f))
-                            }
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AdminPanelSettings,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = "Owner Admin Login",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Sign in with verified owner Google email ($OWNER_ADMIN_EMAIL) to allot orders to restaurants & riders.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
+                            } else {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Enter 6-digit OTP",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Sent to ${verifiedPhoneDisplay ?: phoneInput}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                verificationId = null
+                                                otpInput = ""
+                                                errorMessage = null
+                                            },
+                                            enabled = !anyLoading,
+                                            modifier = Modifier.testTag("change_phone_button")
+                                        ) {
+                                            Text("Change")
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedTextField(
+                                        value = otpInput,
+                                        onValueChange = { next ->
+                                            otpInput = next.filter { it.isDigit() }.take(6)
+                                            if (errorMessage != null) errorMessage = null
+                                        },
+                                        label = { Text("OTP Code") },
+                                        placeholder = { Text("6-digit SMS code") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Sms,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        singleLine = true,
+                                        enabled = !anyLoading,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.NumberPassword,
+                                            imeAction = ImeAction.Done
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onDone = { triggerVerifyOtp() }
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("otp_code_input")
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(
+                                        onClick = { triggerVerifyOtp() },
+                                        enabled = !anyLoading && otpInput.length == 6,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp)
+                                            .testTag("verify_otp_button")
+                                    ) {
+                                        if (isPhoneLoading) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                strokeWidth = 2.5.dp
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Text("Verifying...", style = MaterialTheme.typography.labelLarge)
+                                        } else {
+                                            Text("Verify & Continue", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    TextButton(
+                                        onClick = { triggerSendOtp(isResend = true) },
+                                        enabled = !anyLoading && resendSecondsLeft == 0,
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .testTag("resend_otp_button")
+                                    ) {
+                                        Text(
+                                            if (resendSecondsLeft > 0) "Resend OTP in ${resendSecondsLeft}s"
+                                            else "Resend OTP"
+                                        )
+                                    }
+                                }
                             }
                         }
 
-                        // Google Email Sign-In Button
+                        // OR Divider
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HorizontalDivider(modifier = Modifier.weight(1f))
+                            Text(
+                                text = "OR",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                            HorizontalDivider(modifier = Modifier.weight(1f))
+                        }
+
+                        // Direct Gmail / Google ID Sign-In Button
                         OutlinedButton(
                             onClick = {
                                 errorMessage = null
@@ -715,7 +656,7 @@ fun AuthScreen(
                                     scope = scope,
                                     onAuthSuccess = {
                                         isGoogleLoading = false
-                                        onAuthSuccess(selectedPortal)
+                                        onAuthSuccess(null)
                                     },
                                     onAuthError = { msg ->
                                         isGoogleLoading = false
@@ -759,12 +700,7 @@ fun AuthScreen(
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = when (selectedPortal) {
-                                        AppRole.ADMIN -> "Sign in as Owner Admin"
-                                        AppRole.RESTAURANT -> "Continue as Restaurant (Google)"
-                                        AppRole.RIDER -> "Continue as Rider (Google)"
-                                        AppRole.CUSTOMER -> "Continue with Google Email"
-                                    },
+                                    text = "Continue with Gmail / Google ID",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -773,7 +709,7 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -824,15 +760,72 @@ fun AuthScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Owner Admin panel requires verified Google email sign-in.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
                 Spacer(Modifier.height(24.dp))
             }
+        }
+
+        if (showAdminDialog) {
+            AlertDialog(
+                onDismissRequest = { if (!isAdminLoading) showAdminDialog = false },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                title = { Text("Restricted Admin Access") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "This panel can only be opened with the verified owner Admin Google ID.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (adminError != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = adminError.orEmpty(),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { triggerAdminGoogleSignIn() },
+                        enabled = !isAdminLoading,
+                        modifier = Modifier.testTag("confirm_admin_google_login")
+                    ) {
+                        if (isAdminLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Verifying...")
+                        } else {
+                            Text("Sign in with Admin ID")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showAdminDialog = false },
+                        enabled = !isAdminLoading
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
 
         if (showHelpSheet) {
@@ -884,51 +877,6 @@ private fun FeatureHighlightTile(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun PortalSelectorTile(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bgColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-    val borderColor = if (selected) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.outlineVariant
-    val tint = if (selected) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.onSurfaceVariant
-
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = bgColor,
-        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
-        modifier = modifier.height(48.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = "$label portal",
-                tint = tint,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1
             )
         }
