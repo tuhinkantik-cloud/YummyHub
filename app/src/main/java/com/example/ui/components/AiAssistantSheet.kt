@@ -29,7 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,7 +57,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -67,9 +71,9 @@ import com.example.ai.AiStreamState
 
 private val QUICK_PROMPTS = listOf(
     "OTP not arriving",
+    "Wallet withdrawal?",
     "How to use coupons?",
-    "Payment options?",
-    "Admin panel help",
+    "Switch panel help",
     "Best dish in Khowai?"
 )
 
@@ -81,13 +85,19 @@ fun AiAssistantBottomSheet(
 ) {
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val clipboardManager = LocalClipboardManager.current
     var inputText by remember { mutableStateOf("") }
+    var copiedError by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val isBusy = streamState is AiStreamState.Loading || streamState is AiStreamState.Streaming
     val streamingText = (streamState as? AiStreamState.Streaming)?.partialText
     val errorState = streamState as? AiStreamState.Error
+
+    LaunchedEffect(errorState) {
+        copiedError = false
+    }
 
     LaunchedEffect(messages.size, streamingText?.length, errorState != null) {
         val totalItems = messages.size +
@@ -257,29 +267,84 @@ fun AiAssistantBottomSheet(
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = errorState.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
                                 Text(
                                     text = errorState.message,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
-                                Spacer(Modifier.height(4.dp))
-                                TextButton(
-                                    onClick = {
-                                        viewModel.sendMessage(errorState.failedPrompt, isRetry = true)
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.End)
-                                        .height(48.dp)
-                                        .testTag("ai_retry_button")
+                                if (!errorState.technicalDetails.isNullOrBlank()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = errorState.technicalDetails,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(8.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Retry")
+                                    if (!errorState.technicalDetails.isNullOrBlank()) {
+                                        TextButton(
+                                            onClick = {
+                                                clipboardManager.setText(AnnotatedString(errorState.technicalDetails))
+                                                copiedError = true
+                                            },
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("ai_copy_error_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ContentCopy,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (copiedError) "Copied" else "Copy Error")
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            viewModel.sendMessage(errorState.failedPrompt, isRetry = true)
+                                        },
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("ai_retry_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Retry")
+                                    }
                                 }
                             }
                         }
